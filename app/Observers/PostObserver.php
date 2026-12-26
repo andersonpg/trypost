@@ -61,3 +61,4 @@ class PostObserver
 
         return null;
     }
+}
