@@ -4,42 +4,46 @@ declare(strict_types=1);
 
 namespace App\Services\Post;
 
+use App\Actions\Wallet\PriceUnpaidXPost;
+use App\Enums\PostPlatform\ContentType;
 use App\Enums\SocialAccount\Platform;
 use App\Models\Post;
-use App\Models\PostPlatform;
 use App\Services\Social\ContentSanitizer;
+use App\Support\Social\Poll;
 use App\Support\ThreadReplies;
+use App\Support\Wallet\Micros;
 use App\Support\YouTubeDescription;
 use App\Support\YouTubeMetadata;
-use Illuminate\Support\Collection;
 
 /**
- * Renders per-platform previews of a post — applies the platform-specific
- * `ContentSanitizer` rules without publishing. Used by the REST API
- * preview endpoint and the MCP `PreviewPostTool` so the rendering rules
- * stay in one place.
+ * Renders the preview of a post for its channel — applies the platform-specific
+ * `ContentSanitizer` rules without publishing. Used by the REST API preview
+ * endpoint and the MCP `PreviewPostTool` so the rendering rules stay in one
+ * place.
  */
 class PostPreviewer
 {
     public function __construct(private readonly ContentSanitizer $sanitizer) {}
 
     /**
+     * Without a channel only the original text is returned.
+     *
      * @return array{
      *     post_id: string,
      *     original_content: string,
      *     original_length: int,
-     *     platforms: array<int, array{
-     *         post_platform_id: string,
-     *         platform: string,
-     *         content_type: ?string,
-     *         sanitized_content: string,
-     *         sanitized_length: int,
-     *         max_content_length: int,
-     *         truncated: bool,
-     *         description?: string,
-     *         description_length_bytes?: int,
-     *         thread_replies?: list<array{text: string, media: list<array<string, mixed>>}>
-     *     }>
+     *     x_cost: ?float,
+     *     platform?: string,
+     *     content_type?: ?string,
+     *     sanitized_content?: string,
+     *     sanitized_length?: int,
+     *     max_content_length?: int,
+     *     truncated?: bool,
+     *     title?: string,
+     *     description?: string,
+     *     description_length_bytes?: int,
+     *     poll?: array{options: list<string>, duration_minutes: int},
+     *     thread_replies?: list<array{text: string, media: list<array<string, mixed>>, poll?: array{options: list<string>, duration_minutes: int}}>
      * }
      */
     public function forPost(Post $post): array
@@ -50,49 +54,84 @@ class PostPreviewer
             'post_id' => $post->id,
             'original_content' => $original,
             'original_length' => mb_strlen($original),
-            'platforms' => $this->platformPreviews($post, $original)->all(),
+            'x_cost' => $this->xCost($post),
+            ...$this->channelPreview($post, $original),
         ];
     }
 
-    /**
-     * @return Collection<int, array<string, mixed>>
-     */
-    private function platformPreviews(Post $post, string $original): Collection
+    private function xCost(Post $post): ?float
     {
-        return $post->postPlatforms
-            ->where('enabled', true)
-            ->values()
-            ->map(function (PostPlatform $pp) use ($original) {
-                $platform = $pp->socialAccount?->platform ?? $pp->platform;
-                $sanitized = $this->sanitizer->sanitize($original, $platform);
+        return transform(app(PriceUnpaidXPost::class)->executeIfBilled($post), Micros::toDollars(...));
+    }
 
-                $preview = [
-                    'post_platform_id' => $pp->id,
-                    'platform' => $platform->value,
-                    'content_type' => $pp->content_type?->value,
-                    'sanitized_content' => $sanitized,
-                    'sanitized_length' => mb_strlen($sanitized),
-                    'max_content_length' => $pp->socialAccount?->maxContentLength() ?? $platform->maxContentLength(),
-                    'truncated' => mb_strlen($sanitized) < mb_strlen($original),
-                ];
+    /**
+     * @return array<string, mixed>
+     */
+    private function channelPreview(Post $post, string $original): array
+    {
+        $platform = $post->socialAccount?->platform ?? $post->platform;
 
-                if ($platform === Platform::YouTube) {
-                    $description = YouTubeDescription::resolve($pp->meta, $sanitized);
-                    $preview['title'] = YouTubeMetadata::title($pp->meta, $sanitized);
-                    $preview['description'] = $description;
-                    $preview['description_length_bytes'] = strlen($description);
-                }
+        if (blank($platform)) {
+            return [];
+        }
 
-                $replies = ThreadReplies::supports($platform) ? ThreadReplies::of($pp->meta) : [];
+        $sanitized = $this->sanitizer->sanitize($original, $platform);
 
-                if ($replies !== []) {
-                    $preview['thread_replies'] = array_map(fn (array $reply): array => [
-                        'text' => $this->sanitizer->sanitize($reply['text'], $platform),
-                        'media' => $reply['media'],
-                    ], $replies);
-                }
+        $preview = [
+            'platform' => $platform->value,
+            'content_type' => $post->content_type?->value,
+            'sanitized_content' => $sanitized,
+            'sanitized_length' => mb_strlen($sanitized),
+            'max_content_length' => ContentType::maxContentLengthFor($post->socialAccount, $platform, $post->content_type),
+            'truncated' => mb_strlen($sanitized) < mb_strlen($original),
+        ];
 
-                return $preview;
-            });
+        if ($platform === Platform::YouTube) {
+            $description = YouTubeDescription::resolve($post->meta, $sanitized);
+            $preview['title'] = YouTubeMetadata::title($post->meta, $sanitized);
+            $preview['description'] = $description;
+            $preview['description_length_bytes'] = strlen($description);
+        }
+
+        $type = ContentType::forPost($post, $platform);
+        $replies = [];
+
+        if (ThreadReplies::supportsPostType($platform, $type)) {
+            $replies = ThreadReplies::of($post->meta);
+        }
+
+        $poll = $post->content_type?->poll();
+
+        if (filled($poll)) {
+            $preview['poll'] = $poll::preview($post->meta);
+        }
+
+        if ($replies !== []) {
+            $replyPoll = ThreadReplies::replyPoll($platform);
+
+            $preview['thread_replies'] = array_map(fn (array $reply): array => [
+                'text' => $this->sanitizer->sanitize($reply['text'], $platform),
+                'media' => $reply['media'],
+                ...self::replyPollPreview($replyPoll, $reply),
+            ], $replies);
+        }
+
+        return $preview;
+    }
+
+    /**
+     * A reply's poll as the preview shows it, on a network whose replies can be polls.
+     *
+     * @param  class-string<Poll>|null  $poll
+     * @param  array<string, mixed>  $reply
+     * @return array{poll?: array<string, mixed>}
+     */
+    private static function replyPollPreview(?string $poll, array $reply): array
+    {
+        if (blank($poll) || ! ThreadReplies::hasPoll($reply)) {
+            return [];
+        }
+
+        return ['poll' => $poll::preview($reply)];
     }
 }

@@ -7,20 +7,22 @@ namespace App\Actions\Post;
 use App\Actions\Analytics\UpsertAnalyticsPublication;
 use App\Enums\Analytics\PublicationContentType;
 use App\Enums\Analytics\PublicationOrigin;
+use App\Enums\Mastodon\Visibility;
 use App\Enums\Post\Origin;
+use App\Enums\Post\PublishStatus;
 use App\Enums\Post\Status as PostStatus;
 use App\Enums\PostPlatform\ContentType;
-use App\Enums\PostPlatform\Status as PostPlatformStatus;
 use App\Enums\SocialAccount\Platform;
 use App\Models\AnalyticsPublication;
 use App\Models\Post;
-use App\Models\PostPlatform;
 use App\Models\SocialAccount;
 use App\Services\Social\ContentSanitizer;
 use App\Support\PostHistoryRetention;
+use App\Support\Social\Poll;
 use App\Support\Social\PublishCheckpoint;
 use App\Support\Social\ThreadProgress;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -44,11 +46,17 @@ class ImportExternalPosts
     private const int MIN_TRUNCATED_MATCH_LENGTH = 20;
 
     /**
+     * How far from the TryPost post a Facebook Page post carrying its video or
+     * photo may be published and still be its own (production: under 4 minutes).
+     */
+    private const int OWN_PAGE_POST_WINDOW_MINUTES = 120;
+
+    /**
      * @return list<string>
      */
     public static function execute(SocialAccount $account): array
     {
-        $limit = (int) config('trypost.external_posts.import_limit');
+        $limit = config()->integer('trypost.external_posts.import_limit');
 
         if ($limit < 1 || ! $account->platform->isIncludedInAnalytics()) {
             return [];
@@ -102,13 +110,11 @@ class ImportExternalPosts
                 fn (Builder $query): Builder => $query->where('content_type', PublicationContentType::Story),
                 fn (Builder $query): Builder => $query->where('content_type', '!=', PublicationContentType::Story),
             )
-            ->when($account->platform === Platform::X, fn (Builder $query): Builder => $query
-                ->where('provider_published_at', '>=', now()->subDays((int) config('trypost.external_posts.x_import_days'))))
             ->orderByDesc('provider_published_at')
             ->orderByDesc('id')
             ->limit($limit)
-            ->get(['id', 'post_platform_id', 'post_dismissed_at'])
-            ->filter(fn (AnalyticsPublication $publication): bool => $publication->post_platform_id === null && $publication->post_dismissed_at === null)
+            ->get(['id', 'post_id', 'post_dismissed_at'])
+            ->filter(fn (AnalyticsPublication $publication): bool => blank($publication->post_id) && blank($publication->post_dismissed_at))
             ->pluck('id')
             ->values()
             ->all();
@@ -119,15 +125,15 @@ class ImportExternalPosts
         return DB::transaction(function () use ($account, $publicationId): ?string {
             $publication = AnalyticsPublication::query()->lockForUpdate()->find($publicationId);
 
-            if ($publication === null || $publication->post_platform_id !== null || $publication->post_dismissed_at !== null) {
+            if (blank($publication) || ! $publication->isLinkable()) {
                 return null;
             }
 
-            $existing = self::tryPostTarget($account, $publication);
+            $target = self::tryPostTarget($account, $publication);
 
-            if ($existing !== null) {
-                if (! AnalyticsPublication::query()->where('post_platform_id', $existing->id)->exists()) {
-                    $publication->update(['post_platform_id' => $existing->id]);
+            if (filled($target)) {
+                if (! self::linkToPost($target, $publication)) {
+                    self::reportUnlinkedPagePost($target, $publication);
                 }
 
                 return null;
@@ -141,25 +147,123 @@ class ImportExternalPosts
                 return null;
             }
 
-            $postPlatform = Post::withoutEvents(fn (): PostPlatform => self::createPost($account, $publication));
-            $publication->update(['post_platform_id' => $postPlatform->id]);
+            $post = Post::withoutEvents(fn (): Post => self::createPost($account, $publication));
+            $publication->update(['post_id' => $post->id]);
 
-            return $postPlatform->post_id;
+            return $post->id;
         });
     }
 
-    private static function tryPostTarget(SocialAccount $account, AnalyticsPublication $publication): ?PostPlatform
+    /**
+     * A Page post carrying a TryPost post's media, published within its window,
+     * that was not taken for the post's own (another Page post there shares the
+     * media, or the tracked publication could not take the merge): left out of
+     * the import, reported once a day. A Page post sharing the media later is
+     * expected and not reported.
+     */
+    private static function reportUnlinkedPagePost(Post $post, AnalyticsPublication $publication): void
     {
-        $remoteIds = collect([
-            $publication->remote_id,
-            $account->platform === Platform::Facebook ? data_get($publication->provider_metadata, 'video_id') : null,
-            $account->platform === Platform::Facebook ? data_get($publication->provider_metadata, 'photo_id') : null,
-        ])->filter(fn (mixed $id): bool => is_string($id) && filled($id))->values()->all();
+        $ambiguous = $post->platform_post_id !== $publication->remote_id
+            && $publication->provider_published_at->between(...self::ownPagePostWindow($post));
 
-        return PostPlatform::query()
+        if (! $ambiguous || ! Cache::add("import-external-posts:unlinked-page-post:{$publication->id}", true, now()->addDay())) {
+            return;
+        }
+
+        Log::warning('Facebook Page post carrying a TryPost media was left unlinked.', [
+            'analytics_publication_id' => $publication->id,
+            'post_id' => $post->id,
+        ]);
+    }
+
+    /**
+     * A publication of a post TryPost published is linked to it. One matched
+     * only through the Facebook video or photo it carries is linked only when it
+     * is that post's own Page post (isOwnPagePost). When a Facebook post is
+     * already tracked under its own id, the publication is merged into the
+     * tracked one, so Insights counts the post once. Any other network keeps
+     * the tracked publication.
+     */
+    private static function linkToPost(Post $post, AnalyticsPublication $publication): bool
+    {
+        if ($post->platform_post_id !== $publication->remote_id && ! self::isOwnPagePost($post, $publication)) {
+            return false;
+        }
+
+        if (blank($post->analyticsPublication)) {
+            $publication->update(['post_id' => $post->id]);
+
+            return true;
+        }
+
+        return $post->platform === Platform::Facebook
+            && app(UpsertAnalyticsPublication::class)->mergeDiscovery($post->analyticsPublication, $publication->remote_id);
+    }
+
+    /**
+     * The Page post TryPost created when it published a Facebook video or photo:
+     * published within OWN_PAGE_POST_WINDOW_MINUTES of the post, and the only
+     * available publication of the channel carrying that media in that window
+     * (a Page post deleted on the network no longer counts). Any doubt leaves
+     * it unlinked; a Page post sharing the media later stays one of its own.
+     */
+    private static function isOwnPagePost(Post $post, AnalyticsPublication $publication): bool
+    {
+        $mediaIds = $publication->facebookMediaIds();
+
+        if (blank($mediaIds)) {
+            return false;
+        }
+
+        $window = self::ownPagePostWindow($post);
+
+        if (! $publication->provider_published_at->between(...$window)) {
+            return false;
+        }
+
+        return AnalyticsPublication::query()
+            ->available()
+            ->where('social_account_id', $publication->social_account_id)
+            ->whereBetween('provider_published_at', $window)
+            ->carryingFacebookMedia($mediaIds)
+            ->count() === 1;
+    }
+
+    /**
+     * The times a TryPost post's own Page post may carry: OWN_PAGE_POST_WINDOW_MINUTES
+     * around its publication, placed as tryPost() places it.
+     *
+     * @return array{0: CarbonInterface, 1: CarbonInterface}
+     */
+    private static function ownPagePostWindow(Post $post): array
+    {
+        $publishedAt = $post->published_at ?? $post->publication_updated_at ?? $post->updated_at;
+
+        return [
+            $publishedAt->subMinutes(self::OWN_PAGE_POST_WINDOW_MINUTES),
+            $publishedAt->addMinutes(self::OWN_PAGE_POST_WINDOW_MINUTES),
+        ];
+    }
+
+    /**
+     * The post TryPost published under the publication's own id, else under the
+     * Facebook video or photo it carries.
+     */
+    private static function tryPostTarget(SocialAccount $account, AnalyticsPublication $publication): ?Post
+    {
+        return self::postPublishedUnder($account, [$publication->remote_id])
+            ?? self::postPublishedUnder($account, $publication->facebookMediaIds());
+    }
+
+    /**
+     * @param  list<string>  $ids
+     */
+    private static function postPublishedUnder(SocialAccount $account, array $ids): ?Post
+    {
+        return blank($ids) ? null : Post::query()
             ->where('social_account_id', $account->id)
-            ->whereIn('platform_post_id', $remoteIds)
-            ->whereHas('post', fn (Builder $post): Builder => $post->where('workspace_id', $account->workspace_id))
+            ->whereIn('platform_post_id', $ids)
+            ->where('workspace_id', $account->workspace_id)
             ->first();
     }
 
@@ -171,7 +275,7 @@ class ImportExternalPosts
     {
         $remoteId = $publication->remote_id;
 
-        return filled($remoteId) && PostPlatform::query()
+        return filled($remoteId) && Post::query()
             ->where('social_account_id', $account->id)
             ->where(fn (Builder $query): Builder => $query
                 ->whereJsonContains('thread_reply_ids', $remoteId)
@@ -185,7 +289,8 @@ class ImportExternalPosts
      * from this channel with the same text near the same time is that
      * publication: it takes over the remote id instead of a duplicate import.
      * Multiple candidates, captionless Instagram posts and Instagram publishes
-     * still in progress wait without claiming a remote id.
+     * still in progress wait without claiming a remote id. A TikTok post whose
+     * numeric video id TikTok already reported is never a candidate.
      */
     private static function claimedBySentPost(SocialAccount $account, AnalyticsPublication $publication): bool
     {
@@ -197,14 +302,14 @@ class ImportExternalPosts
 
         if ($targets->count() > 1
             || blank(Str::squish((string) $publication->excerpt))
-            || $targets->contains(fn (PostPlatform $target): bool => $target->status !== PostPlatformStatus::Published)) {
+            || $targets->contains(fn (Post $target): bool => $target->publish_status !== PublishStatus::Published)) {
             if (! Cache::add("import-external-posts:ambiguous:{$publication->id}", true, now()->addDay())) {
                 return true;
             }
 
             Log::warning('External publication identity is ambiguous; not imported.', [
                 'analytics_publication_id' => $publication->id,
-                'post_platform_ids' => $targets->modelKeys(),
+                'post_ids' => $targets->modelKeys(),
             ]);
 
             return true;
@@ -218,17 +323,18 @@ class ImportExternalPosts
             return true;
         }
 
-        $publication->update(['post_platform_id' => $target->id]);
-        PostPlatform::query()->whereKey($target->id)->update([
+        $publication->update(['post_id' => $target->id]);
+        Post::query()->whereKey($target->id)->toBase()->update([
             'platform_post_id' => $publication->remote_id,
             'platform_url' => $publication->permalink ?? $target->platform_url,
+            'publication_updated_at' => now(),
         ]);
 
         return true;
     }
 
     /**
-     * @return Collection<int, PostPlatform>
+     * @return Collection<int, Post>
      */
     private static function matchingTryPostTargets(SocialAccount $account, AnalyticsPublication $publication): Collection
     {
@@ -241,22 +347,23 @@ class ImportExternalPosts
 
         $publishedAt = $publication->provider_published_at->toImmutable();
 
-        return PostPlatform::query()
+        return Post::query()
             ->where('social_account_id', $account->id)
-            ->enabled()
             ->where(fn (Builder $query): Builder => self::matchingPublicationState($query, $account->platform, $publishedAt, $window))
             ->whereIn('content_type', self::compatibleContentTypes(ContentType::fromPublication($account->platform, $publication->content_type)))
-            ->whereHas('post', fn (Builder $post): Builder => $post->createdInTryPost()->where('workspace_id', $account->workspace_id))
+            ->createdInTryPost()
+            ->where('workspace_id', $account->workspace_id)
             ->where(fn (Builder $query): Builder => $query
                 ->whereDoesntHave('analyticsPublication')
                 ->orWhereHas('analyticsPublication', fn (Builder $linked): Builder => $linked
                     ->where('origin', PublicationOrigin::TryPost)
                     ->whereNull('provider_synced_at')
-                    ->whereColumn('analytics_publications.remote_id', 'post_platforms.platform_post_id')))
-            ->with(['post:id,content', 'analyticsPublication'])
+                    ->whereColumn('analytics_publications.remote_id', 'posts.platform_post_id')))
+            ->with('analyticsPublication')
             ->get()
-            ->filter(fn (PostPlatform $target): bool => self::sameText(
-                $target->content_type->isCaptionless() ? '' : (string) $target->post?->content,
+            ->reject(fn (Post $target): bool => $account->platform === Platform::TikTok && ctype_digit((string) $target->platform_post_id))
+            ->filter(fn (Post $target): bool => self::sameText(
+                $target->content_type->isCaptionless() ? '' : (string) $target->content,
                 $text,
                 $account->platform,
             ))
@@ -267,18 +374,18 @@ class ImportExternalPosts
     {
         $interval = [$publishedAt->subMinutes($window), $publishedAt->addMinutes($window)];
 
-        $query->where(fn (Builder $sent): Builder => $sent->published()->whereBetween('published_at', $interval));
+        $query->where(fn (Builder $sent): Builder => $sent->publicationPublished()->whereBetween('published_at', $interval));
 
         if (! in_array($platform, [Platform::Instagram, Platform::InstagramFacebook], true)) {
             return $query;
         }
 
         return $query->orWhere(fn (Builder $pending): Builder => $pending
-            ->whereBetween('updated_at', $interval)
+            ->whereBetween('publication_updated_at', $interval)
             ->where(fn (Builder $state): Builder => $state
-                ->where('status', PostPlatformStatus::Publishing)
+                ->where('publish_status', PublishStatus::Publishing)
                 ->orWhere(fn (Builder $retry): Builder => $retry
-                    ->where('status', PostPlatformStatus::Retrying)
+                    ->where('publish_status', PublishStatus::Retrying)
                     ->whereNotNull('error_context->'.PublishCheckpoint::INSTAGRAM_WORKFLOW.'->container_id'))));
     }
 
@@ -322,11 +429,27 @@ class ImportExternalPosts
             && Str::startsWith($sent, $truncated);
     }
 
-    private static function createPost(SocialAccount $account, AnalyticsPublication $publication): PostPlatform
+    /**
+     * The type an imported post is shown as. A poll found before its choices
+     * were read (a Mastodon poll discovered before polls were supported) stays
+     * a plain post, so it never shows as a poll without choices.
+     */
+    private static function importedContentType(SocialAccount $account, AnalyticsPublication $publication): ContentType
     {
-        $publishedAt = $publication->provider_published_at;
+        $contentType = ContentType::fromPublication($account->platform, $publication->content_type);
 
-        $post = Post::query()->create([
+        if ($contentType->isPoll() && blank(data_get($publication->provider_metadata, 'poll.options'))) {
+            return ContentType::defaultFor($account->platform);
+        }
+
+        return $contentType;
+    }
+
+    private static function createPost(SocialAccount $account, AnalyticsPublication $publication): Post
+    {
+        $contentType = self::importedContentType($account, $publication);
+
+        return Post::query()->forceCreate([
             'workspace_id' => $account->workspace_id,
             'post_group_id' => (string) Str::uuid7(),
             'user_id' => null,
@@ -334,20 +457,60 @@ class ImportExternalPosts
             'media' => [],
             'status' => PostStatus::Published,
             'origin' => Origin::Network,
-            'published_at' => $publishedAt,
-        ]);
-
-        return $post->postPlatforms()->create([
+            'published_at' => $publication->provider_published_at,
             'social_account_id' => $account->id,
             'platform' => $account->platform,
             ...$account->channelSnapshot(),
-            'content_type' => ContentType::fromPublication($account->platform, $publication->content_type),
-            'status' => PostPlatformStatus::Published,
-            'enabled' => true,
+            'content_type' => $contentType,
+            'publish_status' => PublishStatus::Published,
             'platform_post_id' => $publication->remote_id,
             'platform_url' => $publication->permalink,
-            'published_at' => $publishedAt,
-            'meta' => [],
+            'meta' => self::importedMeta($account, $publication, $contentType),
         ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function importedMeta(SocialAccount $account, AnalyticsPublication $publication, ?ContentType $contentType): array
+    {
+        return [
+            ...self::pollMeta($publication, $contentType),
+            ...self::networkMeta($account, $publication),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function pollMeta(AnalyticsPublication $publication, ?ContentType $contentType): array
+    {
+        return transform($contentType?->poll(), fn (string $poll): array => ['poll' => $poll::fromPublication($publication)], []);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function networkMeta(SocialAccount $account, AnalyticsPublication $publication): array
+    {
+        if ($account->platform === Platform::Mastodon) {
+            return self::mastodonMeta($publication);
+        }
+
+        return [];
+    }
+
+    /**
+     * @return array{visibility?: string}
+     */
+    private static function mastodonMeta(AnalyticsPublication $publication): array
+    {
+        $visibility = Visibility::tryFrom((string) data_get($publication->provider_metadata, 'visibility'));
+
+        if (blank($visibility)) {
+            return [];
+        }
+
+        return ['visibility' => $visibility->value];
     }
 }

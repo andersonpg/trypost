@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Auth;
 use App\Enums\SocialAccount\Platform as SocialPlatform;
 use App\Models\SocialAccount;
 use App\Services\Social\GoogleBusinessPublisher;
+use App\Support\Social\GoogleGrantUsage;
 use App\Support\Social\PendingConnection;
 use Exception;
 use Illuminate\Http\RedirectResponse;
@@ -21,12 +22,6 @@ class GoogleBusinessController extends SocialController
 
     protected SocialPlatform $platform = SocialPlatform::GoogleBusiness;
 
-    protected array $scopes = [
-        'https://www.googleapis.com/auth/userinfo.profile',
-        'https://www.googleapis.com/auth/userinfo.email',
-        'https://www.googleapis.com/auth/business.manage',
-    ];
-
     public function __construct(private readonly GoogleBusinessPublisher $publisher) {}
 
     public function connect(Request $request): Response
@@ -37,10 +32,9 @@ class GoogleBusinessController extends SocialController
 
         $this->authorize('manageAccounts', $workspace);
 
-        return $this->redirectToProvider($request, $this->driver, $this->scopes, [
+        return $this->redirectToProvider($request, $this->driver, [
             'access_type' => 'offline',
             'prompt' => $this->switchingAccount($request) ? 'select_account consent' : 'consent',
-            'include_granted_scopes' => 'true',
         ]);
     }
 
@@ -50,17 +44,18 @@ class GoogleBusinessController extends SocialController
 
         try {
             $socialUser = Socialite::driver($this->driver)->user();
+            GoogleGrantUsage::markPending((string) $socialUser->getId());
 
-            $scopes = $this->reportedScopes($socialUser->approvedScopes, $this->scopes);
+            $scopes = $this->reportedScopes($socialUser->approvedScopes);
             $refusal = $this->refusalForMissingPublishScopes($scopes);
 
-            if ($refusal !== null) {
+            if (filled($refusal)) {
                 return $refusal;
             }
 
             $locations = $this->publisher->fetchLocations($socialUser->token);
 
-            if (empty($locations)) {
+            if (blank($locations)) {
                 return $this->failConnection('no_google_business_locations');
             }
 
@@ -87,7 +82,7 @@ class GoogleBusinessController extends SocialController
                 'location_not_found',
             );
         } catch (Exception $e) {
-            Log::error('Google Business Profile OAuth Error', [
+            Log::error('Google Business OAuth Error', [
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
             ]);
@@ -98,7 +93,8 @@ class GoogleBusinessController extends SocialController
 
     /**
      * The location photo is read only for the locations the user picked, and a
-     * reconnect keeps its refresh token when Google sends no new one.
+     * reconnect through the same Google account keeps its refresh token when
+     * Google sends no new one.
      *
      * @param  array<string, mixed>  $identity
      * @return array<string, mixed>
@@ -112,11 +108,25 @@ class GoogleBusinessController extends SocialController
 
         $values = parent::accountValues([...$identity, 'avatar' => $photo], $reconnect);
 
-        if ($reconnect !== null && blank(data_get($values, 'refresh_token'))) {
+        if ($this->keepsRefreshTokenOf($reconnect, $values)) {
             $values['refresh_token'] = $reconnect->refresh_token;
         }
 
         return $values;
+    }
+
+    /** @param  array<string, mixed>  $values */
+    private function keepsRefreshTokenOf(?SocialAccount $reconnect, array $values): bool
+    {
+        if (blank($reconnect)) {
+            return false;
+        }
+
+        if (filled(data_get($values, 'refresh_token'))) {
+            return false;
+        }
+
+        return data_get($reconnect->meta, 'google_user_id') === data_get($values, 'meta.google_user_id');
     }
 
     /**
@@ -136,7 +146,7 @@ class GoogleBusinessController extends SocialController
             'token_expires_at' => data_get($oauth, 'expires_in')
                 ? now()->addSeconds((int) data_get($oauth, 'expires_in'))
                 : null,
-            'scopes' => data_get($oauth, 'scopes', $this->scopes),
+            'scopes' => data_get($oauth, 'scopes', $this->consentScopes()),
             'meta' => [
                 'location_id' => data_get($location, 'id'),
                 'account_name' => data_get($location, 'account_name'),

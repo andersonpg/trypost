@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace App\Enums\SocialAccount;
 
+use App\Enums\Analytics\PublicationPeriod;
 use App\Enums\Media\Type as MediaType;
+use App\Enums\PostPlatform\ContentType;
 use App\Enums\TikTok\PrivacyLevel;
 use App\Enums\YouTube\Category;
 use App\Support\Hashtags;
+use App\Support\Social\MastodonPoll;
+use App\Support\Social\ThreadsPoll;
+use App\Support\Social\XPoll;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Str;
 
 enum Platform: string
@@ -50,6 +56,25 @@ enum Platform: string
             self::Discord, self::GoogleBusiness => false,
             default => true,
         };
+    }
+
+    public function allowsInsightsExport(): bool
+    {
+        return $this !== self::YouTube;
+    }
+
+    public function showsDerivedMetrics(): bool
+    {
+        return $this !== self::YouTube;
+    }
+
+    public function insightsPeriod(?PublicationPeriod $requested): PublicationPeriod
+    {
+        if (! $this->showsDerivedMetrics()) {
+            return PublicationPeriod::Current;
+        }
+
+        return $requested ?? PublicationPeriod::Current;
     }
 
     public function reportsPublicationFollows(): bool
@@ -97,7 +122,7 @@ enum Platform: string
             self::Mastodon => 'Mastodon',
             self::Telegram => 'Telegram',
             self::Discord => 'Discord',
-            self::GoogleBusiness => 'Google Business Profile',
+            self::GoogleBusiness => 'Google Business',
         };
     }
 
@@ -160,7 +185,7 @@ enum Platform: string
             self::TikTok => 0,
             self::YouTube => 0,
             self::Facebook => 10,
-            self::Instagram, self::InstagramFacebook => 10,
+            self::Instagram, self::InstagramFacebook => ContentType::InstagramFeed->maxMediaCount(),
             self::Threads => 10,
             self::Pinterest => 5,
             self::Bluesky => 4,
@@ -199,9 +224,20 @@ enum Platform: string
      * Whether the platform's API accepts image alt text (accessibility
      * description) on published media.
      */
-    public function supportsAltText(): bool
+    public function supportsImageAltText(): bool
     {
         return $this->altTextMaxLength() !== null;
+    }
+
+    /**
+     * Whether the platform's API also takes alt text on a video: Bluesky
+     * (`alt` on `app.bsky.embed.video`), Mastodon (`description` on the media
+     * upload), Threads (`alt_text` on a video container) and Discord
+     * (`description` on the attachment).
+     */
+    public function supportsVideoAltText(): bool
+    {
+        return in_array($this, [self::Bluesky, self::Mastodon, self::Threads, self::Discord], true);
     }
 
     /**
@@ -224,7 +260,7 @@ enum Platform: string
      *  - Mastodon: 500 default; instances may be higher (we stay conservative)
      *  - Telegram: 4096 for a text message (media captions are capped at 1024,
      *    handled in the publisher by sending long text as its own message)
-     *  - Google Business Profile Local Post `summary`: 1500
+     *  - Google Business Local Post `summary`: 1500
      */
     public function maxContentLength(): int
     {
@@ -243,17 +279,6 @@ enum Platform: string
             self::Discord => 2000,
             self::GoogleBusiness => 1500,
         };
-    }
-
-    /**
-     * Number of characters by which the given content exceeds this platform's
-     * hard cap. Returns 0 when it fits. Single source of truth for content-
-     * length checks — used both at schedule-validation time and at publish
-     * time itself so the two paths can never drift apart.
-     */
-    public function contentOverflow(string $content, int $reserved = 0): int
-    {
-        return max(0, mb_strlen($content) + $reserved - $this->maxContentLength());
     }
 
     /**
@@ -318,33 +343,9 @@ enum Platform: string
             self::Telegram => 400,
             // Discord — conversational community posts read best when concise
             self::Discord => 280,
-            // Google Business Profile — image does most of the work, keep the
+            // Google Business — image does most of the work, keep the
             // summary tight and scannable
             self::GoogleBusiness => 300,
-        };
-    }
-
-    /**
-     * @return array<string>
-     */
-    public function requiredPublishScopes(): array
-    {
-        return match ($this) {
-            self::Instagram => ['instagram_business_content_publish'],
-            self::InstagramFacebook => ['instagram_content_publish'],
-            self::Facebook => ['pages_manage_posts'],
-            self::TikTok => ['video.publish'],
-            self::YouTube => ['https://www.googleapis.com/auth/youtube.upload'],
-            self::LinkedIn => ['w_member_social'],
-            self::LinkedInPage => ['w_organization_social'],
-            self::X => ['tweet.write'],
-            self::Threads => ['threads_content_publish'],
-            self::Pinterest => ['pins:write'],
-            self::Bluesky => [],
-            self::Mastodon => ['write:statuses'],
-            self::Telegram => [],
-            self::Discord => [],
-            self::GoogleBusiness => ['https://www.googleapis.com/auth/business.manage'],
         };
     }
 
@@ -442,7 +443,7 @@ enum Platform: string
      *
      *  - X: a 2-hour access token.
      *  - Instagram / Threads: Meta's 60-day long-lived token.
-     *  - Google Business Profile: standard Google OAuth2 1-hour access token.
+     *  - Google Business: standard Google OAuth2 1-hour access token.
      *
      * Networks that always return expires_in (LinkedIn, TikTok, YouTube,
      * Pinterest), whose refresh sets a fixed lifetime directly (Bluesky), or
@@ -477,19 +478,53 @@ enum Platform: string
      */
     public static function enabledQueues(): array
     {
+        return collect(self::enabled())
+            ->map(fn (self $platform): string => $platform->queue())
+            ->all();
+    }
+
+    /**
+     * The Graph API a Meta platform reads and publishes through.
+     */
+    public function graphApiUrl(): string
+    {
+        return match ($this) {
+            self::Facebook => config('trypost.platforms.facebook.graph_api'),
+            self::Instagram => config('trypost.platforms.instagram.graph_api'),
+            self::InstagramFacebook => config('trypost.platforms.instagram-facebook.graph_api'),
+            self::Threads => config('trypost.platforms.threads.graph_api'),
+        };
+    }
+
+    /** @return list<self> */
+    public static function enabled(): array
+    {
         return collect(self::cases())
             ->filter(fn (self $platform): bool => $platform->isEnabled())
-            ->map(fn (self $platform): string => $platform->queue())
             ->values()
             ->all();
     }
 
-    public function instagramGraphBaseUrl(): string
+    /** @return list<string> */
+    public static function enabledNetworks(): array
     {
-        return match ($this) {
-            self::InstagramFacebook => (string) config('trypost.platforms.instagram-facebook.graph_api'),
-            default => (string) config('trypost.platforms.instagram.graph_api'),
-        };
+        return collect(self::enabled())
+            ->map(fn (self $platform): string => $platform->network())
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  list<string>  $networks
+     * @return list<self>
+     */
+    public static function forNetworks(array $networks): array
+    {
+        return collect(self::cases())
+            ->filter(fn (self $platform): bool => collect($networks)->contains($platform->network()))
+            ->values()
+            ->all();
     }
 
     public function isEnabled(): bool
@@ -593,18 +628,18 @@ enum Platform: string
                 'categoryOptions' => Category::options(),
                 'defaultCategoryId' => Category::DEFAULT->value,
             ],
+            self::X => ['poll' => XPoll::limits()],
+            self::Mastodon => ['poll' => MastodonPoll::limits()],
+            self::Threads => ['poll' => ThreadsPoll::limits()],
             default => [],
         };
     }
 
     /**
      * Recommended posting windows for this network, best first, as [day, hour]
-     * pairs (day 0 = Sunday, local to the channel time zone). Built from a
-     * ranked day order and four ranked hours, rotated so the first week does not
-     * repeat one hour: block r (0..3) gives every day one window at
-     * hours[(r + dayRank) % 4]. Day and hour rankings follow the published
-     * "best time to post" industry studies
-     * (2024-2025 editions) for each network.
+     * pairs (day 0 = Sunday, local to the channel time zone). The ranked hours
+     * from the network studies (2024-2025) rotate across the week. For larger
+     * goals, each block fills one more hour per day near the ranked hours.
      *
      * @return list<array{0: int, 1: int}>
      */
@@ -627,14 +662,37 @@ enum Platform: string
             default => [[2, 3, 4, 1, 5, 6, 0], [9, 12, 15, 18]],
         };
 
-        $windows = [];
+        $rankedHourCount = count($hours);
 
-        foreach (range(0, 3) as $block) {
-            foreach ($days as $rank => $day) {
-                $windows[] = [$day, $hours[($block + $rank) % 4]];
-            }
-        }
+        $rankedWindows = collect(range(0, $rankedHourCount - 1))->flatMap(
+            fn (int $block): array => collect($days)
+                ->map(fn (int $day, int $rank): array => [$day, $hours[($block + $rank) % $rankedHourCount]])
+                ->all(),
+        );
 
-        return $windows;
+        $nearbyWindows = collect($this->nearbyPostingHours($hours))->flatMap(
+            fn (int $hour): array => collect($days)->map(fn (int $day): array => [$day, $hour])->all(),
+        );
+
+        return $rankedWindows->concat($nearbyWindows)->values()->all();
+    }
+
+    /**
+     * @param  list<int>  $rankedHours
+     * @return list<int>
+     */
+    private function nearbyPostingHours(array $rankedHours): array
+    {
+        return collect(range(1, CarbonInterface::HOURS_PER_DAY / 2))
+            ->flatMap(fn (int $distance): array => collect($rankedHours)
+                ->flatMap(fn (int $hour): array => [
+                    ($hour + $distance) % CarbonInterface::HOURS_PER_DAY,
+                    ($hour - $distance + CarbonInterface::HOURS_PER_DAY) % CarbonInterface::HOURS_PER_DAY,
+                ])
+                ->all())
+            ->diff($rankedHours)
+            ->unique()
+            ->values()
+            ->all();
     }
 }

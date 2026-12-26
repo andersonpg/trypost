@@ -7,12 +7,13 @@ namespace App\Actions\Post;
 use App\Enums\Post\RecurrenceFrequency;
 use App\Enums\Post\Status as PostStatus;
 use App\Models\Post;
-use App\Models\PostPlatform;
 use App\Support\Media\MediaCopyBatch;
 use App\Support\PostingSchedule;
+use App\Support\PostPlatformMetaRules;
 use App\Support\Timezone;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Throwable;
@@ -39,7 +40,7 @@ class ScheduleNextOccurrence
         }
 
         $current = $post->currentOccurrence();
-        $targets = $post->postPlatforms()->enabled()->whereHas('socialAccount')->with('socialAccount')->get();
+        $targets = filled($post->loadMissing('socialAccount')->socialAccount) ? collect([$post]) : collect();
         $author = $post->user;
         $user = $author !== null && ($author->ownsAccountOf($post->workspace) || $author->belongsToWorkspace($post->workspace))
             ? $author
@@ -57,7 +58,7 @@ class ScheduleNextOccurrence
         $ceiling = CarbonImmutable::parse(PostingSchedule::MAX_INSTANT, 'UTC');
 
         $plans = $targets
-            ->map(function (PostPlatform $target) use ($post, $current, $frequency, $interval, $remaining): array {
+            ->map(function (Post $target) use ($post, $current, $frequency, $interval, $remaining): array {
                 [$origin, $index] = self::position($post->recurrence_origin_at, $current, $frequency, $interval, Timezone::normalize($target->socialAccount->timezone));
 
                 $steps = 1;
@@ -84,7 +85,7 @@ class ScheduleNextOccurrence
                 $groupId = (string) Str::uuid7();
                 $occurrences = $plans->map(function (array $plan) use ($post, $user, $batch, $groupId, $frequency, $interval): Post {
                     $occurrence = CreateChannelPost::execute($post->workspace, $user, [
-                        ...DuplicatePost::destination($post, $plan['target']),
+                        ...self::nextOccurrenceDestination($post),
                         'post_group_id' => $groupId,
                         'status' => PostStatus::Scheduled->value,
                         'scheduled_at' => $plan['next']->utc()->toIso8601String(),
@@ -136,5 +137,25 @@ class ScheduleNextOccurrence
         }
 
         return [$current->toImmutable()->setTimezone($timezone), 0];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function nextOccurrenceDestination(Post $post): array
+    {
+        return [
+            'content' => $post->content,
+            'media' => array_map(fn (array $item): array => [
+                'id' => data_get($item, 'id'),
+                'meta' => data_get($item, 'meta'),
+                ...Arr::only($item, ['source', 'source_meta']),
+            ], $post->media ?? []),
+            'social_account_id' => $post->social_account_id,
+            'content_type' => $post->content_type->value,
+            'meta' => Arr::except($post->meta ?? [], PostPlatformMetaRules::SYSTEM_KEYS),
+            'label_ids' => $post->labels()->pluck('workspace_labels.id')->all(),
+            'legacy_media' => $post->media ?? [],
+        ];
     }
 }

@@ -7,6 +7,8 @@ return [
     'description' => 'Zarządzaj kanałami tego workspace\'u.',
     'connect' => 'Połącz kanał',
     'settings' => 'Ustawienia kanału',
+    'manage' => 'Zarządzaj kanałami',
+    'set_goal' => 'Ustaw cel publikacji',
     'publish' => 'Publikuj',
     'insights' => 'Insights',
     'new_post' => 'Nowy post w tym kanale',
@@ -16,14 +18,13 @@ return [
     'connection_lost_hint' => 'Połącz ten kanał ponownie, aby dalej publikować.',
     'reconnect' => 'Połącz ponownie',
     'refresh_connection' => 'Odśwież połączenie',
+    'link_facebook_page' => 'Połącz ze stroną na Facebooku',
     'view_profile' => 'Zobacz profil',
     'disconnect' => 'Rozłącz',
     'actions' => 'Akcje kanału',
 
     'reorder' => [
         'handle' => 'Przeciągnij, aby zmienić kolejność: :name',
-        'move_up' => 'Przenieś w górę',
-        'move_down' => 'Przenieś w dół',
         'failed' => 'Nie udało się zmienić kolejności kanałów. Spróbuj ponownie.',
         'stale' => 'Twoje kanały zmieniły się od załadowania strony. Odśwież i spróbuj ponownie.',
     ],
@@ -155,7 +156,7 @@ return [
                 'why_1' => 'Dotrzyj do 2 mld osób.',
                 'why_2' => 'Daj się znaleźć w drugiej co do wielkości wyszukiwarce na świecie.',
                 'why_3' => 'Wykorzystaj ponad miliard godzin wideo oglądanych każdego dnia.',
-                'tip' => 'Shorts to pionowe filmy trwające do trzech minut. Jasny tytuł pomaga, bo to pierwsze, co ludzie widzą w wyszukiwarce i w feedzie Shorts.',
+                'tip' => 'Shorts to kwadratowe lub pionowe filmy trwające do trzech minut. Jasny tytuł pomaga, bo to pierwsze, co ludzie widzą w wyszukiwarce i w feedzie Shorts.',
             ],
         ],
     ],
@@ -166,9 +167,30 @@ return [
         'refresh_before' => 'Problemy z połączeniem? Najpierw spróbuj',
         'refresh_after' => '.',
         'irreversible' => 'Tej operacji nie można cofnąć.',
+        'youtube_data' => 'TryPost usuwa też zapisane statystyki YouTube tego kanału i odbiera sobie dostęp do konta Google, gdy żaden inny kanał z niego nie korzysta.',
         'description' => 'Spowoduje to usunięcie wszystkich postów tego kanału w TryPost, w tym wersji roboczych, zaplanowanych postów i historii publikacji. Posty, które są już w sieci, pozostaną tam.',
         'keyword' => 'odłącz',
         'cancel' => 'Anuluj',
+    ],
+
+    'list' => [
+        'search' => 'Szukaj po nazwie, @nazwie użytkownika lub sieci',
+        'networks' => 'Sieci',
+        'networks_search' => 'Szukaj sieci',
+        'no_networks' => 'Nie znaleziono sieci',
+        'columns' => [
+            'channel' => 'Kanał',
+            'timezone' => 'Strefa czasowa',
+            'posting_times' => 'Godziny',
+            'this_week' => 'Ten tydzień',
+        ],
+        'posting_times_per_week' => ':count na tydzień',
+        'no_posting_times' => 'Brak godzin',
+        'no_results' => 'Żaden kanał nie pasuje do wyszukiwania.',
+        'connection_lost' => 'Ten kanał utracił połączenie',
+        'permissions_missing' => 'Ten kanał wymaga nowych uprawnień',
+        'settings' => 'Ustawienia',
+        'more_actions' => 'Więcej działań',
     ],
 
     'settings_page' => [
@@ -212,7 +234,7 @@ return [
         'generate_confirm_description' => 'Twoje obecne godziny publikacji zostaną zastąpione.',
         'confirm' => 'Zastąp',
         'cancel' => 'Anuluj',
-        'empty' => 'Brak godzin publikacji. Wygeneruj je na podstawie celu lub dodaj godziny poniżej.',
+        'empty' => 'Brak godzin publikacji. Wygeneruj je na podstawie celu lub dodaj godziny powyżej.',
         'saved' => 'Harmonogram publikacji zapisany',
         'save_failed' => 'Nie udało się zapisać harmonogramu publikacji. Spróbuj ponownie.',
     ],
@@ -269,5 +291,44 @@ return [
         'blue' => 'Zweryfikowane',
         'business' => 'Zweryfikowana organizacja',
         'government' => 'Konto rządowe',
+    ],
+
+    'permissions' => [
+        'on_channel' => ':channel: :message',
+        'publish' => [
+            'message' => 'TryPost nie może jeszcze publikować w :network przez ten kanał. Połącz go ponownie i zezwól TryPost na publikowanie.',
+            'member_message' => 'TryPost nie może jeszcze publikować w :network przez ten kanał. Administrator workspace\'u musi połączyć go ponownie.',
+        ],
+        'insights' => [
+            'message' => 'Aby pokazać statystyki tego kanału, połącz go ponownie i zezwól TryPost na odczyt statystyk w :network.',
+            'member_message' => 'Aby pokazać statystyki tego kanału, administrator workspace\'u musi połączyć go ponownie.',
+        ],
+        'thread_replies' => [
+            'message' => 'Aby publikować odpowiedzi w :network, połącz ponownie ten kanał i zezwól TryPost na ich publikowanie.',
+            'member_message' => 'Aby publikować odpowiedzi w :network, administrator workspace\'u musi ponownie połączyć ten kanał.',
+        ],
+        'facebook_reel_cover' => [
+            'message' => 'Aby dodać okładkę do Rolek w :network, połącz ponownie ten kanał i zezwól TryPost na jej ustawienie.',
+            'member_message' => 'Aby dodać okładkę do Rolek w :network, administrator workspace\'u musi ponownie połączyć ten kanał.',
+        ],
+    ],
+
+    'x_analytics' => [
+        'title' => 'Insights',
+        'enable' => 'Włącz Insights',
+        'description' => 'Śledź rozwój profilu i wyniki postów. Szacowany koszt: :followers_per_month miesięcznie za wzrost obserwujących oraz :per_post za każdy post.',
+        'history_cost' => 'Za pierwszym razem importowane są ostatnie posty (:count), koszt: maksymalnie :cost.',
+        'empty_title' => 'Insights są wyłączone dla tego kanału',
+        'empty_description' => 'Włącz je, aby śledzić rozwój profilu i wyniki postów. Szacowany koszt: :followers_per_month miesięcznie za wzrost obserwujących oraz :per_post za każdy post.',
+        'notice' => 'Insights są wyłączone dla tego kanału, więc te liczby kończą się na ostatniej aktualizacji.',
+        'owner_only' => 'Tylko właściciel konta może włączyć Insights dla tego kanału.',
+        'save_failed' => 'Nie udało się zaktualizować Insights. Spróbuj ponownie.',
+        'unfunded' => [
+            'owner' => 'Saldo :balance nie pokrywa kosztu Insights tego kanału, więc nie są aktualizowane. Aby je zaktualizować, doładuj saldo.',
+            'member' => 'Saldo :balance nie pokrywa kosztu Insights tego kanału, więc nie są aktualizowane. Aby je zaktualizować, :owner musi doładować saldo.',
+            'owner_unsubscribed' => 'Saldo :balance nie pokrywa kosztu Insights tego kanału, więc nie są aktualizowane. Aby je zaktualizować, wykup subskrypcję i doładuj saldo.',
+            'add_funds' => 'Doładuj saldo',
+            'subscribe' => 'Subskrybuj teraz',
+        ],
     ],
 ];

@@ -7,9 +7,11 @@ namespace App\Services\Analytics\Collectors\Publications;
 use App\Dto\Analytics\DiscoveredPublication;
 use App\Dto\Analytics\PublicationPage;
 use App\Enums\Analytics\PublicationContentType;
+use App\Enums\SocialAccount\GatedFeature;
 use App\Exceptions\Analytics\AnalyticsCollectionException;
 use App\Models\SocialAccount;
 use App\Support\Analytics\InvalidPublicationCursor;
+use App\Support\ChannelPermissions;
 use Carbon\CarbonImmutable;
 
 class TikTokPublicationCollector extends AbstractPublicationHistoryCollector
@@ -20,7 +22,7 @@ class TikTokPublicationCollector extends AbstractPublicationHistoryCollector
 
     public function page(SocialAccount $account, ?string $cursor, CarbonImmutable $cutoff): PublicationPage
     {
-        if ($account->missingScope('video.list') !== null) {
+        if (! ChannelPermissions::permits($account, GatedFeature::PostHistory)) {
             return PublicationPage::scopeMissing();
         }
 
@@ -82,6 +84,7 @@ class TikTokPublicationCollector extends AbstractPublicationHistoryCollector
                 providerPostId: $postId,
                 publishedAt: $publishedAt,
                 contentType: PublicationContentType::Video,
+                contentTypeReported: false,
                 providerContentType: 'video',
                 permalink: data_get($row, 'share_url'),
                 excerpt: data_get($row, 'video_description') ?: data_get($row, 'title'),

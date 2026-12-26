@@ -7,6 +7,8 @@ return [
     'description' => 'Manage this workspace\'s connected channels.',
     'connect' => 'Connect channel',
     'settings' => 'Channel settings',
+    'manage' => 'Manage channels',
+    'set_goal' => 'Set a posting goal',
     'publish' => 'Publish',
     'insights' => 'Insights',
     'new_post' => 'New post in this channel',
@@ -16,14 +18,13 @@ return [
     'connection_lost_hint' => 'Reconnect this channel to keep publishing.',
     'reconnect' => 'Reconnect',
     'refresh_connection' => 'Refresh connection',
+    'link_facebook_page' => 'Link to a Facebook Page',
     'view_profile' => 'View profile',
     'disconnect' => 'Disconnect',
     'actions' => 'Channel actions',
 
     'reorder' => [
         'handle' => 'Drag to reorder :name',
-        'move_up' => 'Move up',
-        'move_down' => 'Move down',
         'failed' => 'Could not reorder your channels. Try again.',
         'stale' => 'Your channels changed since you loaded the page. Refresh and try again.',
     ],
@@ -155,7 +156,7 @@ return [
                 'why_1' => 'Reach an audience of 2 billion people.',
                 'why_2' => 'Get found on the world’s second-largest search engine.',
                 'why_3' => 'Tap into more than a billion hours of video watched every day.',
-                'tip' => 'Shorts are vertical videos of up to three minutes. A clear title helps, since it is what people see first in search and in the Shorts feed.',
+                'tip' => 'Shorts are square or vertical videos of up to three minutes. A clear title helps, since it is what people see first in search and in the Shorts feed.',
             ],
         ],
     ],
@@ -166,9 +167,30 @@ return [
         'refresh_before' => 'Having issues with your connection? Try',
         'refresh_after' => 'first.',
         'irreversible' => 'This cannot be undone.',
+        'youtube_data' => 'TryPost also deletes the YouTube statistics it stored for this channel, and removes its access to your Google account once no other channel uses it.',
         'description' => 'This deletes every post of this channel in TryPost, including drafts, scheduled posts and published history. Posts already on the network stay there.',
         'keyword' => 'disconnect',
         'cancel' => 'Cancel',
+    ],
+
+    'list' => [
+        'search' => 'Search by name, @username or network',
+        'networks' => 'Networks',
+        'networks_search' => 'Search networks',
+        'no_networks' => 'No networks found',
+        'columns' => [
+            'channel' => 'Channel',
+            'timezone' => 'Time zone',
+            'posting_times' => 'Posting times',
+            'this_week' => 'This week',
+        ],
+        'posting_times_per_week' => ':count per week',
+        'no_posting_times' => 'No posting times',
+        'no_results' => 'No channels match your search.',
+        'connection_lost' => 'This channel lost its connection',
+        'permissions_missing' => 'This channel needs new permissions',
+        'settings' => 'Settings',
+        'more_actions' => 'More actions',
     ],
 
     'settings_page' => [
@@ -212,7 +234,7 @@ return [
         'generate_confirm_description' => 'Your current posting times will be replaced.',
         'confirm' => 'Replace',
         'cancel' => 'Cancel',
-        'empty' => 'No posting slots yet. Generate them from your goal or add times below.',
+        'empty' => 'No posting slots yet. Generate them from your goal or add times above.',
         'saved' => 'Posting schedule saved',
         'save_failed' => 'Could not save the posting schedule. Please try again.',
     ],
@@ -269,5 +291,44 @@ return [
         'blue' => 'Verified',
         'business' => 'Verified organization',
         'government' => 'Government account',
+    ],
+
+    'permissions' => [
+        'on_channel' => ':channel: :message',
+        'publish' => [
+            'message' => 'TryPost can\'t publish to :network on this channel yet. Reconnect it and allow TryPost to publish.',
+            'member_message' => 'TryPost can\'t publish to :network on this channel yet. A workspace admin needs to reconnect it.',
+        ],
+        'insights' => [
+            'message' => 'To show this channel\'s insights, reconnect it and allow TryPost to read insights on :network.',
+            'member_message' => 'To show this channel\'s insights, a workspace admin needs to reconnect it.',
+        ],
+        'thread_replies' => [
+            'message' => 'To publish replies on :network, reconnect this channel and allow TryPost to post them.',
+            'member_message' => 'To publish replies on :network, a workspace admin needs to reconnect this channel.',
+        ],
+        'facebook_reel_cover' => [
+            'message' => 'To add a cover to Reels on :network, reconnect this channel and allow TryPost to set it.',
+            'member_message' => 'To add a cover to Reels on :network, a workspace admin needs to reconnect this channel.',
+        ],
+    ],
+
+    'x_analytics' => [
+        'title' => 'Insights',
+        'enable' => 'Turn on Insights',
+        'description' => 'Track your profile\'s growth and how your posts perform. Estimated cost: :followers_per_month a month for follower growth, plus :per_post per post.',
+        'history_cost' => 'The first time, your latest :count posts are imported for up to :cost.',
+        'empty_title' => 'Insights are off for this channel',
+        'empty_description' => 'Turn them on to track your profile\'s growth and how your posts perform. Estimated cost: :followers_per_month a month for follower growth, plus :per_post per post.',
+        'notice' => 'Insights are off for this channel, so these numbers stop at the last update.',
+        'owner_only' => 'Only the account owner can turn on Insights for this channel.',
+        'save_failed' => 'Couldn\'t update Insights. Try again.',
+        'unfunded' => [
+            'owner' => 'Your balance of :balance doesn\'t cover this channel\'s Insights, so they aren\'t updating. To update them, add funds.',
+            'member' => 'The balance of :balance doesn\'t cover this channel\'s Insights, so they aren\'t updating. To update them, :owner needs to add funds.',
+            'owner_unsubscribed' => 'Your balance of :balance doesn\'t cover this channel\'s Insights, so they aren\'t updating. To update them, subscribe and add funds.',
+            'add_funds' => 'Add funds',
+            'subscribe' => 'Subscribe now',
+        ],
     ],
 ];

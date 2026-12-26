@@ -21,11 +21,12 @@ class DispatchAccountDailyAnalytics extends Command
         $date = CarbonImmutable::now('UTC')->toDateString();
 
         SocialAccount::query()
-            ->connected()
+            ->collectingAnalytics()
+            ->with('workspace.account.subscriptions')
             ->lazyById(200)
-            ->each(function (SocialAccount $account) use ($collectors, $date): void {
-                if ($collectors->supports($account->platform)) {
-                    CollectAccountDailySnapshot::dispatch($account->id, $date);
+            ->each(function (SocialAccount $channel) use ($collectors, $date): void {
+                if ($channel->workspace->account->hasAppAccess() && $collectors->supports($channel->platform)) {
+                    CollectAccountDailySnapshot::dispatch($channel->id, $date);
                 }
             });
 

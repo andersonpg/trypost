@@ -5,18 +5,14 @@ declare(strict_types=1);
 return [
     'title' => 'MCP',
     'subtitle' => 'اربط مساعدي الذكاء الاصطناعي بمساحتك.',
-    'copy_step' => 'انسخ عنوان خادم TryPost',
-    'open_step' => 'افتح مساعد الذكاء الاصطناعي',
-    'copy' => 'نسخ الرابط',
-    'connect' => 'اتصال :client',
-    'step_add' => 'الصق الاسم أو الرابط أو الإعداد أدناه في تطبيقك. يفتح تسجيل الدخول في المتصفح عند أول اتصال.',
+    'copy' => 'نسخ',
     'name_label' => 'الاسم',
     'url_label' => 'رابط الخادم',
     'config_label' => 'الإعداد',
-    'connected_title' => 'التطبيقات المتصلة',
+    'connect_app' => 'ربط تطبيق',
     'connected_description' => 'المساعدون الذين سجّلت الدخول إليهم. يمكنك قطع اتصال ما لم تعد تستخدمه.',
     'connected_empty_title' => 'لا توجد تطبيقات متصلة',
-    'connected_empty' => 'استخدم Claude أو ChatGPT أو عميلًا آخر أعلاه.',
+    'connected_empty' => 'اربط Claude أو ChatGPT أو تطبيقًا آخر لتراه هنا.',
     'disconnect' => 'قطع الاتصال',
     'disconnect_title' => 'قطع اتصال التطبيق',
     'disconnect_confirm' => 'يؤدي هذا إلى تسجيل خروج التطبيق من TryPost. سيحتاج إلى إعادة الاتصال قبل استخدام MCP مجددًا.',
@@ -24,9 +20,6 @@ return [
     'copied' => 'تم النسخ',
     'last_used' => 'آخر استخدام',
     'never' => 'أبدًا',
-    'documentation_title' => 'التوثيق',
-    'documentation_description' => 'أدلة الإعداد لكل عميل، والأدوات المتاحة، وحل المشكلات.',
-    'view_docs' => 'عرض التوثيق',
     'connector_name' => 'TryPost',
 
     'authorize' => [
@@ -52,19 +45,16 @@ return [
         'error_code' => 'خطأ: :error',
     ],
 
-    'other_clients_title' => 'تطبيقات أخرى',
-    'other_clients_description' => 'Cursor وVS Code وClaude Code وأي تطبيق يدعم MCP.',
-
-    'clients' => [
-        'claude' => 'افتح Settings → Connectors، أضِف موصلًا مخصصًا، ثم الصق الرابط أعلاه.',
-        'chatgpt' => 'افتح Settings → Apps & Connectors، أنشئ موصلًا مخصصًا، ثم الصق الرابط أعلاه.',
-        'cursor' => 'أضف TryPost كخادم MCP بعيد في Cursor.',
-        'cursor_name' => 'Cursor',
-        'vscode' => 'الصق الإعداد أدناه في إعدادات MCP في VS Code.',
-        'vscode_name' => 'VS Code',
-        'claude_code' => 'الصق الإعداد أدناه في إعدادات MCP في Claude Code.',
-        'claude_code_name' => 'Claude Code',
-        'other' => 'يعمل مع أي عميل يقرأ إعداد mcpServers.',
-        'other_name' => 'أخرى',
+    'dialog' => [
+        'title' => 'اربط TryPost بـ :client',
+        'description' => 'يستغرق الأمر دقيقة تقريبًا. ستتحدّث هذه الصفحة فور اتصالك.',
+        'open' => 'افتح :client',
+        'steps' => [
+            'open' => 'افتح TryPost في :client واضغط «اتصال»',
+            'login' => 'سجّل الدخول إلى TryPost واختر مساحة العمل',
+            'add_chatgpt' => 'فعّل Developer mode في ChatGPT، وأنشئ موصلًا والصق هذه القيم. يجب أن يتمكن ChatGPT من الوصول إلى عنوان TryPost لديك عبر HTTPS عام.',
+            'add_claude' => 'أضف موصلًا مخصصًا في Claude والصق هذه القيم. يجب أن يتمكن Claude من الوصول إلى عنوان TryPost لديك عبر HTTPS عام.',
+        ],
+        'waiting' => 'بانتظار اتصال الذكاء الاصطناعي…',
     ],
 ];

@@ -7,6 +7,8 @@ return [
     'description' => 'Gestisci i canali di questo workspace.',
     'connect' => 'Collega canale',
     'settings' => 'Impostazioni del canale',
+    'manage' => 'Gestisci canali',
+    'set_goal' => 'Imposta un obiettivo di pubblicazione',
     'publish' => 'Pubblica',
     'insights' => 'Insights',
     'new_post' => 'Nuovo post in questo canale',
@@ -16,14 +18,13 @@ return [
     'connection_lost_hint' => 'Ricollega questo canale per continuare a pubblicare.',
     'reconnect' => 'Ricollega',
     'refresh_connection' => 'Aggiorna connessione',
+    'link_facebook_page' => 'Collega a una Pagina Facebook',
     'view_profile' => 'Visualizza profilo',
     'disconnect' => 'Scollega',
     'actions' => 'Azioni del canale',
 
     'reorder' => [
         'handle' => 'Trascina per riordinare :name',
-        'move_up' => 'Sposta su',
-        'move_down' => 'Sposta giù',
         'failed' => 'Impossibile riordinare i tuoi canali. Riprova.',
         'stale' => 'I tuoi canali sono cambiati da quando hai caricato la pagina. Aggiorna e riprova.',
     ],
@@ -155,7 +156,7 @@ return [
                 'why_1' => 'Raggiungi un pubblico di 2 miliardi di persone.',
                 'why_2' => 'Fatti trovare sul secondo motore di ricerca più grande al mondo.',
                 'why_3' => 'Sfrutta oltre un miliardo di ore di video guardate ogni giorno.',
-                'tip' => 'Gli Shorts sono video verticali fino a tre minuti. Un titolo chiaro aiuta, perché è la prima cosa che le persone vedono nella ricerca e nel feed Shorts.',
+                'tip' => 'Gli Shorts sono video quadrati o verticali fino a tre minuti. Un titolo chiaro aiuta, perché è la prima cosa che le persone vedono nella ricerca e nel feed Shorts.',
             ],
         ],
     ],
@@ -166,9 +167,30 @@ return [
         'refresh_before' => 'Problemi con la connessione? Prova prima',
         'refresh_after' => '.',
         'irreversible' => 'Questa azione non può essere annullata.',
+        'youtube_data' => 'TryPost elimina anche le statistiche di YouTube salvate per questo canale e rimuove il suo accesso al tuo account Google quando nessun altro canale lo usa.',
         'description' => 'Questo elimina tutti i post di questo canale in TryPost, compresi bozze, post programmati e la cronologia dei pubblicati. I post già presenti sul social restano lì.',
         'keyword' => 'disconnetti',
         'cancel' => 'Annulla',
+    ],
+
+    'list' => [
+        'search' => 'Cerca per nome, @utente o social',
+        'networks' => 'Reti',
+        'networks_search' => 'Cerca reti',
+        'no_networks' => 'Nessuna rete trovata',
+        'columns' => [
+            'channel' => 'Canale',
+            'timezone' => 'Fuso orario',
+            'posting_times' => 'Orari',
+            'this_week' => 'Questa settimana',
+        ],
+        'posting_times_per_week' => ':count a settimana',
+        'no_posting_times' => 'Nessun orario',
+        'no_results' => 'Nessun canale corrisponde alla ricerca.',
+        'connection_lost' => 'Questo canale ha perso la connessione',
+        'permissions_missing' => 'Questo canale richiede nuove autorizzazioni',
+        'settings' => 'Impostazioni',
+        'more_actions' => 'Altre azioni',
     ],
 
     'settings_page' => [
@@ -212,7 +234,7 @@ return [
         'generate_confirm_description' => 'I tuoi orari di pubblicazione attuali verranno sostituiti.',
         'confirm' => 'Sostituisci',
         'cancel' => 'Annulla',
-        'empty' => 'Nessun orario di pubblicazione per ora. Generali dal tuo obiettivo o aggiungi orari qui sotto.',
+        'empty' => 'Nessun orario di pubblicazione per ora. Generali dal tuo obiettivo o aggiungi orari qui sopra.',
         'saved' => 'Calendario di pubblicazione salvato',
         'save_failed' => 'Impossibile salvare il calendario di pubblicazione. Riprova.',
     ],
@@ -269,5 +291,44 @@ return [
         'blue' => 'Verificato',
         'business' => 'Organizzazione verificata',
         'government' => 'Account governativo',
+    ],
+
+    'permissions' => [
+        'on_channel' => ':channel: :message',
+        'publish' => [
+            'message' => 'TryPost non può ancora pubblicare su :network da questo canale. Ricollegalo e consenti a TryPost di pubblicare.',
+            'member_message' => 'TryPost non può ancora pubblicare su :network da questo canale. Un amministratore del workspace deve ricollegarlo.',
+        ],
+        'insights' => [
+            'message' => 'Per mostrare le statistiche di questo canale, ricollegalo e consenti a TryPost di leggere le statistiche su :network.',
+            'member_message' => 'Per mostrare le statistiche di questo canale, un amministratore del workspace deve ricollegarlo.',
+        ],
+        'thread_replies' => [
+            'message' => 'Per pubblicare risposte su :network, ricollega questo canale e consenti a TryPost di pubblicarle.',
+            'member_message' => 'Per pubblicare risposte su :network, un amministratore del workspace deve ricollegare questo canale.',
+        ],
+        'facebook_reel_cover' => [
+            'message' => 'Per aggiungere una copertina ai Reel su :network, ricollega questo canale e consenti a TryPost di applicarla.',
+            'member_message' => 'Per aggiungere una copertina ai Reel su :network, un amministratore del workspace deve ricollegare questo canale.',
+        ],
+    ],
+
+    'x_analytics' => [
+        'title' => 'Insights',
+        'enable' => 'Attiva Insights',
+        'description' => 'Segui la crescita del tuo profilo e il rendimento dei tuoi post. Costo stimato: :followers_per_month al mese per la crescita dei follower, più :per_post per post.',
+        'history_cost' => 'La prima volta vengono importati i tuoi ultimi :count post per un massimo di :cost.',
+        'empty_title' => 'Gli Insights sono disattivati per questo canale',
+        'empty_description' => 'Attivali per seguire la crescita del tuo profilo e il rendimento dei tuoi post. Costo stimato: :followers_per_month al mese per la crescita dei follower, più :per_post per post.',
+        'notice' => 'Gli Insights sono disattivati per questo canale, quindi questi numeri si fermano all\'ultimo aggiornamento.',
+        'owner_only' => 'Solo il proprietario dell\'account può attivare gli Insights di questo canale.',
+        'save_failed' => 'Impossibile aggiornare gli Insights. Riprova.',
+        'unfunded' => [
+            'owner' => 'Il tuo saldo di :balance non copre gli Insights di questo canale, quindi non si aggiornano. Per aggiornarli, aggiungi credito.',
+            'member' => 'Il saldo di :balance non copre gli Insights di questo canale, quindi non si aggiornano. Per aggiornarli, :owner deve aggiungere credito.',
+            'owner_unsubscribed' => 'Il tuo saldo di :balance non copre gli Insights di questo canale, quindi non si aggiornano. Per aggiornarli, abbonati e aggiungi credito.',
+            'add_funds' => 'Aggiungi credito',
+            'subscribe' => 'Abbonati ora',
+        ],
     ],
 ];

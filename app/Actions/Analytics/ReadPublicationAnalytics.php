@@ -8,16 +8,18 @@ use App\Dto\Analytics\MetricValue;
 use App\Enums\Analytics\MetricAvailability;
 use App\Enums\Analytics\MetricKey;
 use App\Enums\Analytics\MetricPrecision;
+use App\Enums\Analytics\MetricsUnavailableReason;
 use App\Enums\Analytics\MetricTimeBasis;
 use App\Enums\Analytics\MetricUnit;
-use App\Enums\PostPlatform\Status;
+use App\Enums\Analytics\PublicationAvailability;
+use App\Enums\Post\PublishStatus;
 use App\Enums\SocialAccount\Platform;
 use App\Models\AnalyticsPublication;
 use App\Models\AnalyticsPublicationDailySnapshot;
 use App\Models\Post;
-use App\Models\PostPlatform;
 use App\Models\Workspace;
 use App\Support\Analytics\EngagementRate;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 
 class ReadPublicationAnalytics
@@ -27,7 +29,7 @@ class ReadPublicationAnalytics
     {
         $publication = AnalyticsPublication::query()
             ->with('socialAccount')
-            ->available()
+            ->whereIn('availability', [PublicationAvailability::Available, PublicationAvailability::Deleted])
             ->whereBelongsTo($workspace)
             ->whereIn('platform', Platform::analyticsValues())
             ->findOrFail($publicationId);
@@ -35,45 +37,42 @@ class ReadPublicationAnalytics
         return $this->latestForPublication($publication);
     }
 
-    /** @return Collection<int, array<string, mixed>> */
-    public function forPost(Post $post): Collection
+    /** @return array<string, mixed> */
+    public function forPost(Post $post): array
     {
-        $destinations = $post->postPlatforms
-            ->where('enabled', true)
-            ->values();
-        $details = $this->latestForPost($post, $destinations);
-
-        return $destinations->map(fn (PostPlatform $destination): array => [
-            'post_platform_id' => $destination->id,
-            'platform' => $destination->platform->value,
-            'status' => $destination->status->value,
-            'platform_post_id' => $destination->platform_post_id,
-            'platform_url' => $destination->platform_url,
-            'metrics' => $this->visibleDetail(data_get($details, $destination->id, $this->unavailable('not_collected'))),
-        ]);
+        return [
+            'post_id' => $post->id,
+            'platform' => $post->platform?->value,
+            'publish_status' => $post->publish_status->value,
+            'platform_post_id' => $post->platform_post_id,
+            'platform_url' => $post->platform_url,
+            'metrics' => $this->metricsFor($post),
+        ];
     }
 
     /** @return array<string, mixed> */
-    public function forPlatform(PostPlatform $postPlatform): array
+    public function metricsFor(Post $post): array
     {
-        return $this->visibleDetail($this->latestForPostPlatform($postPlatform));
+        return $this->visibleDetail($this->latestFor($post));
     }
 
     /**
-     * @param  Collection<int, PostPlatform>  $destinations
+     * The latest metrics of each post, keyed by post id.
+     *
+     * @param  Collection<int, Post>  $posts
      * @return array<string, array<string, mixed>>
      */
-    public function latestForPost(Post $post, Collection $destinations): array
+    public function latestForPosts(string $workspaceId, Collection $posts): array
     {
-        $eligible = $destinations->filter(fn (PostPlatform $destination): bool => $this->isCollectable($destination));
+        $eligible = $posts->filter(fn (Post $post): bool => $this->isCollectable($post));
 
         $publications = $eligible->isEmpty() ? collect() : AnalyticsPublication::query()
             ->available()
-            ->where('workspace_id', $post->workspace_id)
-            ->whereIn('post_platform_id', $eligible->pluck('id'))
+            ->where('workspace_id', $workspaceId)
+            ->whereIn('post_id', $eligible->pluck('id'))
             ->whereIn('platform', Platform::analyticsValues())
             ->get()
-            ->keyBy('post_platform_id');
+            ->keyBy('post_id');
 
         $snapshots = collect();
 
@@ -94,53 +93,57 @@ class ReadPublicationAnalytics
                 ->keyBy('publication_id');
         }
 
-        return $destinations->mapWithKeys(function (PostPlatform $destination) use ($publications, $snapshots): array {
-            if ($destination->status !== Status::Published || ! $destination->platform_post_id) {
-                return [$destination->id => $this->unavailable('not_published')];
+        return $posts->mapWithKeys(function (Post $post) use ($publications, $snapshots): array {
+            $unpublished = $this->unpublishedReason($post);
+
+            if (filled($unpublished)) {
+                return [$post->id => $this->unavailable($unpublished)];
             }
 
-            if (! in_array($destination->platform->value, Platform::analyticsValues(), true)) {
-                return [$destination->id => $this->unavailable('platform_not_supported')];
+            if (! in_array($post->platform?->value, Platform::analyticsValues(), true)) {
+                return [$post->id => $this->unavailable(MetricsUnavailableReason::PlatformNotSupported)];
             }
 
-            $publication = $publications->get($destination->id)?->setRelation(
+            $publication = $publications->get($post->id)?->setRelation(
                 'socialAccount',
-                $destination->relationLoaded('socialAccount') ? $destination->socialAccount : null,
+                $post->relationLoaded('socialAccount') ? $post->socialAccount : null,
             );
 
-            return [$destination->id => $publication
+            return [$post->id => $publication
                 ? $this->detail($publication, $snapshots->get($publication->id))
-                : $this->unavailable('not_collected')];
+                : $this->unavailable(MetricsUnavailableReason::NotCollected)];
         })->all();
     }
 
     /** @return array<string, mixed> */
-    public function latestForPostPlatform(PostPlatform $postPlatform): array
+    public function latestFor(Post $post): array
     {
-        if ($postPlatform->status !== Status::Published || ! $postPlatform->platform_post_id) {
-            return $this->unavailable('not_published');
+        $unpublished = $this->unpublishedReason($post);
+
+        if (filled($unpublished)) {
+            return $this->unavailable($unpublished);
         }
 
-        if (! in_array($postPlatform->platform->value, Platform::analyticsValues(), true)) {
-            return $this->unavailable('platform_not_supported');
+        if (! in_array($post->platform?->value, Platform::analyticsValues(), true)) {
+            return $this->unavailable(MetricsUnavailableReason::PlatformNotSupported);
         }
 
         $publication = AnalyticsPublication::query()
             ->with('socialAccount')
             ->available()
-            ->where('workspace_id', $postPlatform->post->workspace_id)
-            ->where('post_platform_id', $postPlatform->id)
+            ->where('workspace_id', $post->workspace_id)
+            ->where('post_id', $post->id)
             ->whereIn('platform', Platform::analyticsValues())
             ->first();
 
-        return $publication ? $this->latestForPublication($publication) : $this->unavailable('not_collected');
+        return $publication ? $this->latestForPublication($publication) : $this->unavailable(MetricsUnavailableReason::NotCollected);
     }
 
     /** @return array<string, mixed> */
     public function latestForPublication(AnalyticsPublication $publication): array
     {
         if (! in_array($publication->platform->value, Platform::analyticsValues(), true)) {
-            return $this->unavailable('platform_not_supported');
+            return $this->unavailable(MetricsUnavailableReason::PlatformNotSupported);
         }
 
         $snapshot = $publication->dailySnapshots()->orderByDesc('date')->first();
@@ -148,11 +151,20 @@ class ReadPublicationAnalytics
         return $this->detail($publication, $snapshot);
     }
 
-    private function isCollectable(PostPlatform $destination): bool
+    private function unpublishedReason(Post $post): ?MetricsUnavailableReason
     {
-        return $destination->status === Status::Published
-            && filled($destination->platform_post_id)
-            && in_array($destination->platform->value, Platform::analyticsValues(), true);
+        return match (true) {
+            $post->isDeletedOnNetwork() => MetricsUnavailableReason::DeletedOnNetwork,
+            $post->publish_status !== PublishStatus::Published || blank($post->platform_post_id) => MetricsUnavailableReason::NotPublished,
+            default => null,
+        };
+    }
+
+    private function isCollectable(Post $post): bool
+    {
+        return $post->publish_status === PublishStatus::Published
+            && filled($post->platform_post_id)
+            && in_array($post->platform?->value, Platform::analyticsValues(), true);
     }
 
     /**
@@ -178,32 +190,43 @@ class ReadPublicationAnalytics
             'reason' => null,
             'publication' => [
                 'id' => $publication->id,
-                'post_platform_id' => $publication->post_platform_id,
+                'post_id' => $publication->post_id,
                 'social_account_key' => $publication->social_account_key,
                 'platform' => $publication->platform->value,
                 'origin' => $publication->origin->value,
                 'content_type' => $publication->content_type->value,
                 'availability' => $publication->availability->value,
                 'provider_published_at' => $publication->provider_published_at?->toIso8601String(),
-                'permalink' => $publication->permalink,
+                'permalink' => $publication->availability->visiblePermalink($publication->permalink),
                 'excerpt' => $publication->excerpt,
                 'preview_metadata' => $publication->preview_metadata,
+                'poll' => data_get($publication->provider_metadata, 'poll'),
+                'thread_polls' => data_get($publication->provider_metadata, 'thread_polls', []),
                 'account_display_name' => $publication->account_display_name,
                 'account_username' => $publication->account_username,
                 'account_avatar_url' => $publication->socialAccount?->avatar_url ?? $publication->account_avatar_url,
             ],
-            'snapshot' => $snapshot ? $this->snapshot($snapshot) : null,
-            'metrics' => $snapshot ? $this->withEngagementRate($snapshot) : [],
+            'snapshot' => $snapshot ? $this->snapshot($publication, $snapshot) : null,
+            'metrics' => $snapshot ? $this->withEngagementRate($publication, $snapshot) : [],
         ];
     }
 
     /** @return array<string, mixed> */
-    private function withEngagementRate(AnalyticsPublicationDailySnapshot $snapshot): array
+    private function withEngagementRate(AnalyticsPublication $publication, AnalyticsPublicationDailySnapshot $snapshot): array
     {
         $metrics = $snapshot->metrics ?? [];
+
+        if (! $publication->platform->showsDerivedMetrics()) {
+            return Arr::except($metrics, [
+                MetricKey::Engagements->value,
+                MetricKey::EngagementRate->value,
+                MetricKey::AverageWatchTimeMilliseconds->value,
+            ]);
+        }
+
         $rate = EngagementRate::of($snapshot->engagement_count, $snapshot->exposure_count);
 
-        if ($rate !== null) {
+        if (filled($rate)) {
             $metrics[MetricKey::EngagementRate->value] = (new MetricValue(
                 key: MetricKey::EngagementRate,
                 value: $rate,
@@ -219,9 +242,9 @@ class ReadPublicationAnalytics
     }
 
     /** @return array<string, mixed> */
-    private function snapshot(AnalyticsPublicationDailySnapshot $snapshot): array
+    private function snapshot(AnalyticsPublication $publication, AnalyticsPublicationDailySnapshot $snapshot): array
     {
-        return [
+        $values = [
             'date' => $snapshot->date->toDateString(),
             'collected_at' => $snapshot->collected_at?->toIso8601String(),
             'provider_observed_at' => $snapshot->provider_observed_at?->toIso8601String(),
@@ -238,14 +261,21 @@ class ReadPublicationAnalytics
             'watch_time_milliseconds' => $snapshot->watch_time_milliseconds,
             'average_watch_time_milliseconds' => $snapshot->average_watch_time_milliseconds,
         ];
+
+        if (! $publication->platform->showsDerivedMetrics()) {
+            $values['engagement_count'] = null;
+            $values['average_watch_time_milliseconds'] = null;
+        }
+
+        return $values;
     }
 
     /** @return array{available: false, reason: string, publication: null, snapshot: null, metrics: array} */
-    private function unavailable(string $reason): array
+    private function unavailable(MetricsUnavailableReason $reason): array
     {
         return [
             'available' => false,
-            'reason' => $reason,
+            'reason' => $reason->value,
             'publication' => null,
             'snapshot' => null,
             'metrics' => [],

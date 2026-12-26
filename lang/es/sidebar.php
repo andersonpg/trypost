@@ -7,6 +7,7 @@ return [
     'select_workspace' => 'Seleccionar workspace',
     'create_workspace' => 'Crear workspace',
     'new' => 'Nuevo',
+    'unfinished_post' => 'Tienes una publicación sin terminar',
     'create' => 'Crear',
     'new_menu' => [
         'post' => 'Publicación',
@@ -17,6 +18,7 @@ return [
         'member' => 'Invitar a un miembro del equipo',
     ],
     'settings' => 'Configuración',
+    'admin' => 'Admin',
     'plans_billing' => 'Planes y facturación',
     'log_out' => 'Cerrar sesión',
     'help' => 'Ayuda',
@@ -48,6 +50,7 @@ return [
         'github' => 'GitHub',
         'status' => 'Estado de la app',
         'chat' => 'Soporte por chat',
+        'changelog' => 'Novedades',
         'referral' => 'Gana 30% de comisión',
         'discord' => 'Comunidad de Discord',
         'community' => 'Comunidad',

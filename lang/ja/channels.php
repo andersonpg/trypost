@@ -7,6 +7,8 @@ return [
     'description' => 'このワークスペースのチャンネルを管理します。',
     'connect' => 'チャンネルを接続',
     'settings' => 'チャンネル設定',
+    'manage' => 'チャンネルを管理',
+    'set_goal' => '投稿目標を設定',
     'publish' => '投稿する',
     'insights' => 'Insights',
     'new_post' => 'このチャンネルで新規投稿',
@@ -16,14 +18,13 @@ return [
     'connection_lost_hint' => '投稿を続けるには、このチャンネルを再接続してください。',
     'reconnect' => '再接続',
     'refresh_connection' => '接続を更新',
+    'link_facebook_page' => 'Facebookページにリンク',
     'view_profile' => 'プロフィールを表示',
     'disconnect' => '接続解除',
     'actions' => 'チャンネルの操作',
 
     'reorder' => [
         'handle' => 'ドラッグして:nameを並べ替え',
-        'move_up' => '上へ移動',
-        'move_down' => '下へ移動',
         'failed' => 'チャンネルを並べ替えられませんでした。もう一度お試しください。',
         'stale' => 'ページを読み込んだ後にチャンネルが変更されました。更新してもう一度お試しください。',
     ],
@@ -155,7 +156,7 @@ return [
                 'why_1' => '20億人のオーディエンスに届けられます。',
                 'why_2' => '世界第2位の検索エンジンで見つけてもらえます。',
                 'why_3' => '毎日10億時間以上視聴される動画の力を活かせます。',
-                'tip' => 'ショートは最長3分の縦型動画です。検索やショートフィードで最初に目に入るのはタイトルなので、わかりやすく付けましょう。',
+                'tip' => 'ショートは最長3分の正方形または縦型動画です。検索やショートフィードで最初に目に入るのはタイトルなので、わかりやすく付けましょう。',
             ],
         ],
     ],
@@ -166,9 +167,30 @@ return [
         'refresh_before' => '接続に問題がありますか？まず',
         'refresh_after' => 'をお試しください。',
         'irreversible' => 'この操作は元に戻せません。',
+        'youtube_data' => 'TryPost はこのチャンネルについて保存した YouTube の統計も削除し、ほかのチャンネルが使っていなければ Google アカウントへのアクセスも取り消します。',
         'description' => 'TryPost 内のこのチャンネルの投稿は、下書き、予約投稿、公開履歴を含めてすべて削除されます。ネットワーク上にすでにある投稿はそのまま残ります。',
         'keyword' => '接続解除',
         'cancel' => 'キャンセル',
+    ],
+
+    'list' => [
+        'search' => '名前、@ユーザー名、ネットワークで検索',
+        'networks' => 'ネットワーク',
+        'networks_search' => 'ネットワークを検索',
+        'no_networks' => 'ネットワークが見つかりません',
+        'columns' => [
+            'channel' => 'チャンネル',
+            'timezone' => 'タイムゾーン',
+            'posting_times' => '投稿時間',
+            'this_week' => '今週',
+        ],
+        'posting_times_per_week' => '週:count回',
+        'no_posting_times' => '投稿時間なし',
+        'no_results' => '検索に一致するチャンネルはありません。',
+        'connection_lost' => 'このチャンネルの接続が切れました',
+        'permissions_missing' => 'このチャンネルには新しい権限が必要です',
+        'settings' => '設定',
+        'more_actions' => 'その他の操作',
     ],
 
     'settings_page' => [
@@ -212,7 +234,7 @@ return [
         'generate_confirm_description' => '現在の投稿時間は置き換えられます。',
         'confirm' => '置き換える',
         'cancel' => 'キャンセル',
-        'empty' => '投稿時間はまだありません。目標から生成するか、下から時間を追加してください。',
+        'empty' => '投稿時間はまだありません。目標から生成するか、上から時間を追加してください。',
         'saved' => '投稿スケジュールを保存しました',
         'save_failed' => '投稿スケジュールを保存できませんでした。もう一度お試しください。',
     ],
@@ -269,5 +291,44 @@ return [
         'blue' => '認証済み',
         'business' => '認証済み組織',
         'government' => '政府アカウント',
+    ],
+
+    'permissions' => [
+        'on_channel' => ':channel：:message',
+        'publish' => [
+            'message' => 'TryPostはまだこのチャンネルから:networkに公開できません。再接続して、TryPostに公開を許可してください。',
+            'member_message' => 'TryPostはまだこのチャンネルから:networkに公開できません。ワークスペースの管理者が再接続する必要があります。',
+        ],
+        'insights' => [
+            'message' => 'このチャンネルのインサイトを表示するには、再接続してTryPostに:networkのインサイトの読み取りを許可してください。',
+            'member_message' => 'このチャンネルのインサイトを表示するには、ワークスペースの管理者が再接続する必要があります。',
+        ],
+        'thread_replies' => [
+            'message' => ':networkで返信を公開するには、このチャンネルを再接続してTryPostに投稿を許可してください。',
+            'member_message' => ':networkで返信を公開するには、ワークスペースの管理者がこのチャンネルを再接続する必要があります。',
+        ],
+        'facebook_reel_cover' => [
+            'message' => ':networkのリールにカバーを追加するには、このチャンネルを再接続してTryPostに設定を許可してください。',
+            'member_message' => ':networkのリールにカバーを追加するには、ワークスペースの管理者がこのチャンネルを再接続する必要があります。',
+        ],
+    ],
+
+    'x_analytics' => [
+        'title' => 'Insights',
+        'enable' => 'Insightsをオンにする',
+        'description' => 'プロフィールの成長と投稿のパフォーマンスを確認できます。費用の目安: フォロワーの推移で月:followers_per_month、投稿1件ごとに:per_post。',
+        'history_cost' => '初回のみ、最新の投稿:count件を最大:costで取り込みます。',
+        'empty_title' => 'このチャンネルのInsightsはオフです',
+        'empty_description' => 'オンにすると、プロフィールの成長と投稿のパフォーマンスを確認できます。費用の目安: フォロワーの推移で月:followers_per_month、投稿1件ごとに:per_post。',
+        'notice' => 'このチャンネルのInsightsはオフのため、これらの数値は最後の更新時点で止まっています。',
+        'owner_only' => 'このチャンネルのInsightsをオンにできるのは、アカウントのオーナーだけです。',
+        'save_failed' => 'Insightsを更新できませんでした。もう一度お試しください。',
+        'unfunded' => [
+            'owner' => '残高 :balance ではこのチャンネルのInsightsの費用に足りないため、更新されていません。更新するには、残高を追加してください。',
+            'member' => '残高 :balance ではこのチャンネルのInsightsの費用に足りないため、更新されていません。更新するには、:owner が残高を追加する必要があります。',
+            'owner_unsubscribed' => '残高 :balance ではこのチャンネルのInsightsの費用に足りないため、更新されていません。更新するには、プランに申し込んで残高を追加してください。',
+            'add_funds' => '残高を追加',
+            'subscribe' => '今すぐ申し込む',
+        ],
     ],
 ];

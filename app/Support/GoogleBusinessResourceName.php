@@ -7,7 +7,7 @@ namespace App\Support;
 use Illuminate\Support\Str;
 
 /**
- * Google Business Profile location resource names.
+ * Google Business location resource names.
  *
  * v1 Business Information returns `locations/{id}`. v4 Local Posts wants
  * `accounts/{account}/locations/{id}`. The dashboard deep-link uses the
@@ -19,7 +19,7 @@ class GoogleBusinessResourceName
 {
     public static function dashboardUrl(string $resourceName): string
     {
-        return (string) config('trypost.platforms.google_business.dashboard').'/dashboard/l/u'.self::locationId($resourceName);
+        return config('trypost.platforms.google_business.dashboard').'/dashboard/l/u'.self::locationId($resourceName);
     }
 
     public static function toFullLocationName(string $accountName, string $shortLocationName): string

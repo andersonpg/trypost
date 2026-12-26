@@ -7,6 +7,7 @@ return [
     'select_workspace' => 'Виберіть робочий простір',
     'create_workspace' => 'Новий простір',
     'new' => 'Створити',
+    'unfinished_post' => 'У вас є незавершений допис',
     'create' => 'Створення',
     'new_menu' => [
         'post' => 'Допис',
@@ -17,6 +18,7 @@ return [
         'member' => 'Запросити учасника команди',
     ],
     'settings' => 'Налаштування',
+    'admin' => 'Адмінка',
     'plans_billing' => 'Тарифи й оплата',
     'log_out' => 'Вийти',
     'help' => 'Допомога',
@@ -48,6 +50,7 @@ return [
         'github' => 'GitHub',
         'status' => 'Статус застосунку',
         'chat' => 'Підтримка в чаті',
+        'changelog' => 'Що нового',
         'referral' => 'Отримуйте 30% за рефералами',
         'discord' => 'Спільнота Discord',
         'community' => 'Спільнота',

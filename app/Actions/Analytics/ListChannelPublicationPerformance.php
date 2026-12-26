@@ -8,7 +8,8 @@ use App\Dto\Analytics\DateRange;
 use App\Dto\Analytics\PublicationFilter;
 use App\Enums\Analytics\MetricAvailability;
 use App\Enums\Analytics\MetricKey;
-use App\Models\PostPlatform;
+use App\Enums\Analytics\PublicationAvailability;
+use App\Models\Post;
 use App\Models\SocialAccount;
 use App\Support\Analytics\ChannelMetrics;
 use App\Support\Analytics\EngagementRate;
@@ -50,11 +51,12 @@ class ListChannelPublicationPerformance
 
         $paginator = $this->latestSnapshots
             ->execute($channel->workspace_id, [$accountKey ?? $this->accountKey->for($channel)], $range->startsAt(), $range->endsAt())
-            ->leftJoin((new PostPlatform)->getTable().' as destination', 'destination.id', '=', 'publication.post_platform_id')
+            ->leftJoin((new Post)->getTable().' as destination', 'destination.id', '=', 'publication.post_id')
             ->when($filter !== null, fn (Builder $filtered): Builder => $filter->apply($filtered))
             ->select([
-                'publication.id', 'destination.post_id', 'publication.excerpt', 'publication.preview_metadata', 'publication.permalink',
-                'publication.provider_published_at', 'publication.content_type',
+                'publication.id', 'publication.post_id', 'publication.excerpt', 'publication.preview_metadata', 'publication.permalink',
+                'publication.availability',
+                'publication.provider_published_at', 'publication.content_type', 'destination.media as post_media',
                 'metric.reactions_count', 'metric.comments_count', 'metric.views_count', 'metric.shares_count',
                 'metric.saves_count', 'metric.reach_count', 'metric.engagement_count', 'metric.exposure_count',
                 'metric.impressions_count', 'metric.watch_time_milliseconds', 'metric.average_watch_time_milliseconds', 'metric.metrics',
@@ -75,22 +77,24 @@ class ListChannelPublicationPerformance
             $paginator->getOptions(),
         );
 
-        return $top->through(fn (object $row, int $index): array => $this->row($row, $offset + $index + 1));
+        return $top->through(fn (object $row, int $index): array => $this->asGiven($channel, $this->row($row, $offset + $index + 1)));
     }
 
     /**
-     * @return array{id: string, rank: int, excerpt: ?string, thumbnail_url: ?string, permalink: ?string, published_at: string, content_type: ?string, metrics: array{reactions: ?int, comments: ?int, engagement_rate: ?float, views: ?int, impressions: ?int, shares: ?int, reposts: ?int, quotes: ?int, saves: ?int, clicks: ?int, follows_gained: ?int, reach: ?int, watch_time_minutes: ?float, average_watch_time_seconds: ?float}, post_id: ?string}
+     * @return array{id: string, rank: int, excerpt: ?string, thumbnail_url: ?string, media: ?array<string, mixed>, permalink: ?string, published_at: string, content_type: ?string, metrics: array{reactions: ?int, comments: ?int, engagement_rate: ?float, views: ?int, impressions: ?int, shares: ?int, reposts: ?int, quotes: ?int, saves: ?int, clicks: ?int, follows_gained: ?int, reach: ?int, watch_time_minutes: ?float, average_watch_time_seconds: ?float}, post_id: ?string}
      */
     private function row(object $row, int $rank): array
     {
         $measured = $row->metrics === null ? [] : (array) json_decode((string) $row->metrics, true);
+        $media = (new Post)->newFromBuilder(['media' => $row->post_media])->coverMedia();
 
         return [
             'id' => $row->id,
             'rank' => $rank,
             'excerpt' => $row->excerpt,
-            'thumbnail_url' => $this->thumbnail($row->preview_metadata),
-            'permalink' => $row->permalink,
+            'thumbnail_url' => $media?->isImage() ? $media->url : $this->thumbnail($row->preview_metadata),
+            'media' => $media?->toArray(),
+            'permalink' => PublicationAvailability::from($row->availability)->visiblePermalink($row->permalink),
             'published_at' => CarbonImmutable::parse($row->provider_published_at, 'UTC')->toIso8601String(),
             'content_type' => $row->content_type,
             'metrics' => [
@@ -111,6 +115,23 @@ class ListChannelPublicationPerformance
             ],
             'post_id' => $row->post_id,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    private function asGiven(SocialAccount $channel, array $row): array
+    {
+        if ($channel->platform->showsDerivedMetrics()) {
+            return $row;
+        }
+
+        data_set($row, 'rank', null);
+        data_set($row, 'metrics.engagement_rate', null);
+        data_set($row, 'metrics.average_watch_time_seconds', null);
+
+        return $row;
     }
 
     private function thumbnail(?string $previewMetadata): ?string

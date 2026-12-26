@@ -4,19 +4,23 @@ import { IconArrowLeft } from '@tabler/icons-vue';
 import { computed } from 'vue';
 
 import { updateLanguage } from '@/actions/App/Http/Controllers/App/Settings/ProfileController';
-import AppLogo from '@/components/AppLogo.vue';
-import LanguageSelect from '@/components/LanguageSelect.vue';
-import ThemeToggle from '@/components/ThemeToggle.vue';
-import Toast from '@/components/Toast.vue';
+import AppLogo from '@/components/app/AppLogo.vue';
+import ImpersonationBanner from '@/components/app/ImpersonationBanner.vue';
+import LanguageSelect from '@/components/app/LanguageSelect.vue';
+import ThemeToggle from '@/components/app/ThemeToggle.vue';
+import Toast from '@/components/app/Toast.vue';
 import { useBelowBreakpoint } from '@/composables/useBreakpoint';
+import { filled } from '@/lib/helpers';
 import {
     goals as goalsRoute,
     persona as personaRoute,
     plan as planRoute,
+    software as softwareRoute,
 } from '@/routes/app/welcome';
 import type { Language, SharedData, WelcomeStep } from '@/types';
 
 const maxWidthClass = {
+    sm: 'max-w-sm',
     lg: 'max-w-lg',
     '3xl': 'max-w-3xl',
     '4xl': 'max-w-4xl',
@@ -31,20 +35,26 @@ const props = withDefaults(
         description?: string;
         step?: WelcomeStep;
         size?: MaxWidthSize;
+        actionsSize?: MaxWidthSize;
     }>(),
     {
         title: undefined,
         description: undefined,
         step: undefined,
         size: '3xl',
+        actionsSize: 'sm',
     },
 );
 
 const page = usePage<SharedData>();
 
-const languages = computed<Language[]>(
-    () => (page.props.languages as Language[] | undefined) ?? [],
-);
+const languages = computed((): Language[] => {
+    if (filled(page.props.languages)) {
+        return page.props.languages;
+    }
+
+    return [];
+});
 
 const changeLanguage = (locale: string): void => {
     router.put(
@@ -57,6 +67,7 @@ const changeLanguage = (locale: string): void => {
 const steps = [
     { key: 'persona', route: personaRoute() },
     { key: 'goals', route: goalsRoute() },
+    { key: 'software', route: softwareRoute() },
     { key: 'plan', route: planRoute() },
 ] as const;
 
@@ -77,6 +88,7 @@ const previousStep = computed(() =>
 
 <template>
     <div class="flex min-h-svh flex-col bg-muted">
+        <ImpersonationBanner />
         <header
             class="flex items-center justify-between gap-4 px-4 pt-4 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:pt-8 lg:px-12"
         >
@@ -140,13 +152,13 @@ const previousStep = computed(() =>
                     trigger-class="bg-card max-sm:px-2 max-sm:[&>span]:sr-only"
                     @update:model-value="changeLanguage"
                 />
-                <ThemeToggle compact-on-mobile />
+                <ThemeToggle />
             </div>
         </header>
 
         <main
             :class="[
-                'flex flex-1 flex-col px-4 py-12 sm:px-8 lg:px-12',
+                'flex flex-1 flex-col px-4 pt-6 pb-12 sm:px-8 sm:pt-12 lg:px-12',
                 $slots.actions &&
                     'max-sm:pb-[calc(7rem+env(safe-area-inset-bottom))]',
             ]"
@@ -168,7 +180,8 @@ const previousStep = computed(() =>
                     />
                     <h1
                         v-if="title"
-                        class="motion-auth-reveal mx-auto max-w-xl font-heading text-[28px] leading-9 font-medium text-balance text-foreground sm:text-[32px] sm:leading-10"
+                        class="motion-auth-reveal mx-auto max-w-xl font-heading text-[22px] leading-7 font-medium text-balance text-foreground sm:text-[32px] sm:leading-10"
+                        data-testid="welcome-title"
                     >
                         {{ title }}
                     </h1>
@@ -186,7 +199,10 @@ const previousStep = computed(() =>
 
                 <div
                     v-if="$slots.actions"
-                    class="flex w-full max-w-sm flex-col items-center gap-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:max-w-none max-sm:border-t max-sm:border-border max-sm:bg-card max-sm:px-4 max-sm:pt-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+                    :class="[
+                        'flex w-full flex-col items-center gap-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:max-w-none max-sm:border-t max-sm:border-border max-sm:bg-card max-sm:px-4 max-sm:pt-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+                        maxWidthClass[actionsSize],
+                    ]"
                     data-testid="welcome-actions"
                 >
                     <slot name="actions" />

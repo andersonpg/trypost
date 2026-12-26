@@ -5,48 +5,66 @@ declare(strict_types=1);
 namespace App\Services\Social;
 
 use App\Dto\MediaItem;
+use App\Dto\Post\ThreadSegmentToPublish;
 use App\Enums\Instagram\ContainerStatus;
+use App\Enums\Instagram\TrialGraduation;
+use App\Enums\Media\CoverSource;
 use App\Enums\PostPlatform\ContentType;
 use App\Enums\SocialAccount\Platform;
 use App\Exceptions\PlatformUnavailableException;
 use App\Exceptions\Social\ErrorCategory;
+use App\Exceptions\Social\InstagramCommentSkippedException;
 use App\Exceptions\Social\InstagramPublishException;
 use App\Exceptions\Social\SocialPublishException;
-use App\Models\PostPlatform;
-use App\Services\Social\Concerns\FitsImageToCanvas;
+use App\Models\Post;
 use App\Services\Social\Concerns\HasSocialHttpClient;
+use App\Services\Social\Concerns\HostsProcessedImages;
+use App\Services\Social\Concerns\PublishesThreads;
 use App\Services\Social\Meta\GraphError;
+use App\Support\PostPlatformMetaRules;
 use App\Support\Social\PublishCheckpoint;
+use App\Support\Social\PublishContentValidator;
+use App\Support\Social\ThreadProgress;
 use Closure;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 class InstagramPublisher
 {
-    use FitsImageToCanvas;
     use HasSocialHttpClient;
+    use HostsProcessedImages;
+    use PublishesThreads;
 
     private string $baseUrl;
 
-    private PostPlatform $postPlatform;
+    private Post $post;
 
     private const int STATUS_RETRY_DELAY_SECONDS = 60;
 
     /** Two hours of delayed retries for processing and transient Graph failures. */
     private const int STATUS_MAX_RETRIES = 120;
 
+    private const string COVER_MIME_TYPE = 'image/jpeg';
+
+    private const int COVER_MAX_BYTES = 8 * 1024 * 1024;
+
     private const string WORKFLOW_CAROUSEL_CHILDREN = 'carousel_children';
 
-    private const string WORKFLOW_FINAL_CONTAINER = 'final_container';
+    /** The result key of a post published without its first comment (`InstagramCommentSkippedException`). */
+    public const string COMMENT_SKIPPED = 'instagram_comment_skipped';
 
-    public function publish(PostPlatform $postPlatform): array
+    /**
+     * @return array{id: string, url: ?string, thread_reply_ids?: list<string>, instagram_comment_skipped?: true}
+     */
+    public function publish(Post $post): array
     {
-        $this->postPlatform = $postPlatform;
-        $this->validateContentLength($postPlatform);
+        $this->post = $post;
+        PublishContentValidator::validate($post);
 
-        $account = $postPlatform->socialAccount;
-        $this->baseUrl = $account->platform->instagramGraphBaseUrl();
+        $account = $post->socialAccount;
+        $this->baseUrl = $account->platform->graphApiUrl();
 
         if ($account->needsProactiveTokenRefresh()) {
             app(ConnectionVerifier::class)->refreshToken($account);
@@ -54,26 +72,47 @@ class InstagramPublisher
 
         $instagramId = $account->platform_user_id;
         $accessToken = $account->access_token;
+        $content = app(ContentSanitizer::class)->forPost($post);
+        $rootHash = ThreadProgress::hash($content ?? '', $post->mediaItems);
 
-        $content = $postPlatform->post->content ? app(ContentSanitizer::class)->sanitize($postPlatform->post->content, $postPlatform->platform) : null;
+        try {
+            return $this->publishThread(
+                $post,
+                $rootHash,
+                fn (): array => $this->publishMedia($instagramId, $accessToken, $content),
+                fn (ThreadSegmentToPublish $reply, array $parent, array $root): array => $this->publishFirstComment($root, $reply->text, $accessToken),
+            );
+        } catch (InstagramCommentSkippedException $skipped) {
+            return [
+                'id' => $skipped->root['id'],
+                'url' => data_get($skipped->root, 'url'),
+                self::COMMENT_SKIPPED => true,
+            ];
+        }
+    }
 
-        $pendingWorkflow = PublishCheckpoint::instagramWorkflow($postPlatform->error_context);
+    /**
+     * @return array{id: string, url: ?string, container_id_only?: true}
+     */
+    private function publishMedia(string $instagramId, string $accessToken, ?string $content): array
+    {
+        $pendingWorkflow = PublishCheckpoint::instagramWorkflow($this->post->error_context);
 
         if ($pendingWorkflow !== null) {
             return $this->resumeWorkflow($instagramId, $accessToken, $content, $pendingWorkflow);
         }
 
-        $media = $postPlatform->post->mediaItems;
+        $media = $this->post->mediaItems;
 
-        if ($media->isEmpty()) {
-            throw new InstagramPublishException(
-                userMessage: 'Instagram requires at least one image or video.',
-                category: ErrorCategory::MediaFormat,
-            );
-        }
+        throw_if(
+            $media->isEmpty(),
+            InstagramPublishException::class,
+            userMessage: 'Instagram requires at least one image or video.',
+            category: ErrorCategory::MediaFormat,
+        );
 
         $firstMedia = $media->first();
-        $contentType = $postPlatform->content_type;
+        $contentType = $this->post->content_type;
 
         return match ($contentType) {
             ContentType::InstagramReel => $this->publishReel($instagramId, $accessToken, $content, $firstMedia),
@@ -86,7 +125,77 @@ class InstagramPublisher
         };
     }
 
-    private function publishFeed(string $instagramId, string $accessToken, ?string $content, $media): array
+    /**
+     * @param  array{id: string, container_id_only?: true}  $root
+     * @return array{id: string}
+     */
+    private function publishFirstComment(array $root, string $text, string $accessToken): array
+    {
+        throw_if(data_get($root, 'container_id_only') === true, InstagramCommentSkippedException::class, $root);
+
+        $context = $this->post->error_context ?? [];
+        if (PublishCheckpoint::instagramCommentIsUnconfirmed($context)) {
+            throw $this->unconfirmedComment();
+        }
+
+        // A redelivered job must treat a comment in flight as unconfirmed.
+        $this->post->writePublication([
+            'error_context' => [...$context, PublishCheckpoint::INSTAGRAM_COMMENT_PENDING => true],
+        ]);
+
+        $mediaId = $root['id'];
+        try {
+            $response = $this->socialHttp()
+                ->retry(1, throw: false)
+                ->asForm()
+                ->post("{$this->baseUrl}/{$mediaId}/comments", [
+                    'message' => $text,
+                    'access_token' => $accessToken,
+                ]);
+        } catch (ConnectionException) {
+            throw $this->unconfirmedComment();
+        }
+
+        if ($this->commentResponseIsUnconfirmed($response)) {
+            throw $this->unconfirmedComment($response);
+        }
+
+        if ($response->failed()) {
+            $this->post->writePublication(['error_context' => $context]);
+            $this->handleApiError($response);
+        }
+
+        $commentId = $this->stringId($response->json('id'));
+
+        throw_if(blank($commentId), fn (): InstagramPublishException => $this->unconfirmedComment($response));
+
+        return ['id' => $commentId];
+    }
+
+    private function commentResponseIsUnconfirmed(Response $response): bool
+    {
+        if ($response->serverError() || $response->requestTimeout()) {
+            return true;
+        }
+
+        if (! $response->failed()) {
+            return false;
+        }
+
+        return $this->publishMayHaveGoneOut($response);
+    }
+
+    private function unconfirmedComment(?Response $response = null): InstagramPublishException
+    {
+        return new InstagramPublishException(
+            userMessage: __('posts.errors.instagram.comment_unconfirmed'),
+            category: ErrorCategory::ServerError,
+            rawResponse: $response?->body(),
+        );
+    }
+
+    /** @param  Collection<int, MediaItem>  $media */
+    private function publishFeed(string $instagramId, string $accessToken, ?string $content, Collection $media): array
     {
         if ($media->count() > 1) {
             return $this->publishCarousel($instagramId, $accessToken, $content, $media);
@@ -101,7 +210,7 @@ class InstagramPublisher
         return $this->publishSingleImage($instagramId, $accessToken, $content, $firstMedia);
     }
 
-    private function publishSingleImage(string $instagramId, string $accessToken, ?string $content, $media): array
+    private function publishSingleImage(string $instagramId, string $accessToken, ?string $content, MediaItem $media): array
     {
         $params = [
             'image_url' => $media->url,
@@ -115,29 +224,30 @@ class InstagramPublisher
             $params['alt_text'] = $alt;
         }
 
-        $params = [...$params, ...$this->userTagsParam($media->userTags()), ...$this->sharedOptions()];
+        $params = [...$params, ...$this->jsonListParam('user_tags', $media->userTags()), ...$this->sharedOptions(), ...$this->collaboratorsParam()];
 
         $containerId = $this->createContainer($instagramId, $params, 'container');
 
         return $this->finishContainer($instagramId, $accessToken, $containerId);
     }
 
-    private function publishReel(string $instagramId, string $accessToken, ?string $content, $media): array
+    private function publishReel(string $instagramId, string $accessToken, ?string $content, MediaItem $media): array
     {
         $containerId = $this->createContainer($instagramId, [
             'video_url' => $media->url,
             'caption' => $content,
             'media_type' => 'REELS',
             'access_token' => $accessToken,
-            ...$this->thumbOffsetParam($media),
+            ...$this->reelCoverParam($media),
             ...$this->sharedOptions(),
+            ...$this->collaboratorsParam(),
             ...$this->reelOptions(),
         ], 'reel container');
 
         return $this->finishContainer($instagramId, $accessToken, $containerId);
     }
 
-    private function publishStory(string $instagramId, string $accessToken, $media): array
+    private function publishStory(string $instagramId, string $accessToken, MediaItem $media): array
     {
         $isVideo = $media->isVideo();
 
@@ -152,7 +262,7 @@ class InstagramPublisher
         } else {
             $dimensions = ContentType::InstagramStory->preferredImageDimensions();
             $params['image_url'] = $this->fitImageToCanvas($media->url, data_get($dimensions, 'width'), data_get($dimensions, 'height'));
-            $params = [...$params, ...$this->userTagsParam(array_map(
+            $params = [...$params, ...$this->jsonListParam('user_tags', array_map(
                 fn (array $tag): array => ['username' => $tag['username']],
                 $media->userTags(),
             ))];
@@ -163,7 +273,8 @@ class InstagramPublisher
         return $this->finishContainer($instagramId, $accessToken, $containerId);
     }
 
-    private function publishCarousel(string $instagramId, string $accessToken, ?string $content, $mediaCollection): array
+    /** @param  Collection<int, MediaItem>  $mediaCollection */
+    private function publishCarousel(string $instagramId, string $accessToken, ?string $content, Collection $mediaCollection): array
     {
         // Step 1: Create containers for each media item
         $childContainers = [];
@@ -190,7 +301,7 @@ class InstagramPublisher
                     $params['alt_text'] = $alt;
                 }
 
-                $params = [...$params, ...$this->userTagsParam($media->userTags())];
+                $params = [...$params, ...$this->jsonListParam('user_tags', $media->userTags())];
             }
 
             $containerResponse = $this->socialHttp()->post("{$this->baseUrl}/{$instagramId}/media", $params);
@@ -229,15 +340,15 @@ class InstagramPublisher
     }
 
     /**
-     * Instagram reads `user_tags` as a JSON array. Stories place the mention
-     * without a sticker, so their entries carry only the username.
+     * Instagram reads list parameters (`user_tags`, `collaborators`) as JSON
+     * arrays, and an empty one is left out.
      *
-     * @param  list<array<string, string|float>>  $tags
+     * @param  list<mixed>  $values
      * @return array<string, string>
      */
-    private function userTagsParam(array $tags): array
+    private function jsonListParam(string $name, array $values): array
     {
-        return $tags === [] ? [] : ['user_tags' => (string) json_encode($tags)];
+        return $values === [] ? [] : [$name => (string) json_encode($values)];
     }
 
     /**
@@ -249,7 +360,7 @@ class InstagramPublisher
     private function sharedOptions(): array
     {
         return array_filter([
-            'is_ai_generated' => data_get($this->postPlatform->meta, 'is_ai_generated') === true ? 'true' : null,
+            'is_ai_generated' => data_get($this->post->meta, 'is_ai_generated') === true ? 'true' : null,
         ], fn (?string $value): bool => $value !== null);
     }
 
@@ -261,13 +372,126 @@ class InstagramPublisher
      */
     private function reelOptions(): array
     {
-        if ($this->postPlatform->content_type !== ContentType::InstagramReel) {
+        if ($this->post->content_type !== ContentType::InstagramReel) {
             return [];
         }
 
-        return [
-            'share_to_feed' => data_get($this->postPlatform->meta, 'share_to_feed', true) ? 'true' : 'false',
-        ];
+        return array_filter([
+            'share_to_feed' => data_get($this->post->meta, 'share_to_feed', true) ? 'true' : 'false',
+            'trial_params' => $this->trialParams(),
+            'audio_configuration' => $this->audioConfiguration(),
+        ]);
+    }
+
+    /**
+     * A trial reel is shown to non-followers first, then graduated by hand
+     * or by Instagram when it performs well.
+     */
+    private function trialParams(): ?string
+    {
+        return transform(
+            TrialGraduation::tryFrom((string) data_get($this->post->meta, 'trial_graduation')),
+            fn (TrialGraduation $graduation): string => (string) json_encode(['graduation_strategy' => $graduation->value]),
+        );
+    }
+
+    /**
+     * The picked music, which the Audio API only takes from an account
+     * connected through Facebook. A volume left out is Instagram's default.
+     */
+    private function audioConfiguration(): ?string
+    {
+        $audioId = data_get($this->post->meta, 'audio.id');
+
+        if (blank($audioId)) {
+            return null;
+        }
+
+        if ($this->post->socialAccount?->platform !== Platform::InstagramFacebook) {
+            throw new InstagramPublishException(
+                userMessage: __('posts.form.instagram.music.requires_facebook'),
+                category: ErrorCategory::ContentPolicy,
+            );
+        }
+
+        $volume = fn (string $key): ?int => transform(data_get($this->post->meta, "audio.{$key}"), fn (mixed $value): int => (int) $value);
+
+        return (string) json_encode(array_filter([
+            'audio_id' => (string) $audioId,
+            'audio_volume' => $volume('audio_volume'),
+            'video_volume' => $volume('video_volume'),
+        ], fn (mixed $value): bool => $value !== null));
+    }
+
+    /**
+     * Instagram reads `collaborators` as a JSON array of usernames. Stories and
+     * carousel children take none.
+     *
+     * @return array{collaborators?: string}
+     */
+    private function collaboratorsParam(): array
+    {
+        return $this->jsonListParam('collaborators', PostPlatformMetaRules::instagramCollaborators(
+            (array) data_get($this->post->meta, 'collaborators', []),
+        ));
+    }
+
+    /**
+     * A Reel's cover: the image the user uploaded when they picked the Reel
+     * type (Instagram takes `cover_url` on Reels only and prefers it over
+     * `thumb_offset`), else the picked frame as its time, which Instagram
+     * shows exactly (the frame's screenshot is for YouTube). An image that
+     * cannot be made a JPEG falls back to the frame rather than failing.
+     *
+     * @return array{cover_url?: string, thumb_offset?: int}
+     */
+    private function reelCoverParam(MediaItem $media): array
+    {
+        $cover = $media->cover();
+
+        if (blank($cover)) {
+            return $this->thumbOffsetParam($media);
+        }
+
+        if ($media->coverSource() === CoverSource::Frame) {
+            return $this->thumbOffsetParam($media);
+        }
+
+        if (! $this->post->content_type?->supportsCustomVideoCover()) {
+            return $this->thumbOffsetParam($media);
+        }
+
+        try {
+            return ['cover_url' => $this->coverUrl($cover)];
+        } catch (InstagramPublishException $exception) {
+            Log::warning('Instagram Reel cover could not be prepared; publishing with the picked frame', [
+                'post_id' => $this->post->id,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return $this->thumbOffsetParam($media);
+        }
+    }
+
+    /**
+     * Instagram fetches a Reel cover only as a JPEG of up to 8 MB, so any
+     * other image is re-encoded first.
+     */
+    private function coverUrl(MediaItem $cover): string
+    {
+        if ($cover->mime_type !== self::COVER_MIME_TYPE) {
+            return $this->hostAsJpeg($cover->url, Platform::Instagram, self::COVER_MAX_BYTES);
+        }
+
+        if (blank($cover->size)) {
+            return $this->hostAsJpeg($cover->url, Platform::Instagram, self::COVER_MAX_BYTES);
+        }
+
+        if ($cover->size > self::COVER_MAX_BYTES) {
+            return $this->hostAsJpeg($cover->url, Platform::Instagram, self::COVER_MAX_BYTES);
+        }
+
+        return $cover->url;
     }
 
     /**
@@ -302,6 +526,7 @@ class InstagramPublisher
             'children' => implode(',', $childContainers),
             'access_token' => $accessToken,
             ...$this->sharedOptions(),
+            ...$this->collaboratorsParam(),
         ], 'carousel container');
 
         return $this->finishContainer($instagramId, $accessToken, $carouselId);
@@ -320,11 +545,11 @@ class InstagramPublisher
 
         $stage = data_get($workflow, 'stage');
 
-        if ($stage === self::WORKFLOW_FINAL_CONTAINER) {
+        if ($stage === PublishCheckpoint::WORKFLOW_FINAL_CONTAINER) {
             $containerId = $this->stringId(data_get($workflow, 'container_id'));
 
             if ($containerId !== null) {
-                return $this->finishContainer($instagramId, $accessToken, $containerId);
+                return $this->finishContainer($instagramId, $accessToken, $containerId, PublishCheckpoint::containerPublishMayBeSent($workflow));
             }
         }
 
@@ -349,26 +574,39 @@ class InstagramPublisher
         );
     }
 
-    private function finishContainer(string $instagramId, string $accessToken, string $containerId): array
+    /**
+     * A container is marked not sent while it processes. A resumed one whose
+     * publish may have gone out (marked sent, or checkpointed before the mark)
+     * is marked sent while its status is read, so a wait that runs out never unlocks it.
+     */
+    private function finishContainer(string $instagramId, string $accessToken, string $containerId, bool $publishMayBeSent = false): array
     {
-        $status = $this->waitForMediaProcessing($containerId, $accessToken, [
-            'stage' => self::WORKFLOW_FINAL_CONTAINER,
+        $workflow = [
+            'stage' => PublishCheckpoint::WORKFLOW_FINAL_CONTAINER,
             'container_id' => $containerId,
-        ]);
+            PublishCheckpoint::PUBLISH_SENT => false,
+        ];
+
+        $status = $this->waitForMediaProcessing($containerId, $accessToken, PublishCheckpoint::markedSent($workflow, $publishMayBeSent));
 
         if ($status === ContainerStatus::Published) {
             return $this->alreadyPublishedContainer($containerId);
         }
 
-        return $this->publishContainer($instagramId, $accessToken, $containerId);
+        return $this->publishContainer($instagramId, $accessToken, $containerId, $workflow);
     }
 
-    private function publishContainer(string $instagramId, string $accessToken, string $containerId): array
+    /**
+     * The workflow is marked sent before media_publish goes out and keeps the
+     * mark until Instagram answers: a documented refusal, a rate limit, or the
+     * media not being ready yet, drops it.
+     *
+     * @param  array<string, mixed>  $workflow
+     */
+    private function publishContainer(string $instagramId, string $accessToken, string $containerId, array $workflow): array
     {
-        $workflow = [
-            'stage' => self::WORKFLOW_FINAL_CONTAINER,
-            'container_id' => $containerId,
-        ];
+        $sentWorkflow = PublishCheckpoint::markedSent($workflow);
+        $this->rememberWorkflow($sentWorkflow);
 
         $publishResponse = $this->sendGraphRequest(
             fn (): Response => $this->socialHttp()->post("{$this->baseUrl}/{$instagramId}/media_publish", [
@@ -376,7 +614,7 @@ class InstagramPublisher
                 'access_token' => $accessToken,
             ]),
             $containerId,
-            $workflow,
+            $sentWorkflow,
         );
 
         if ($publishResponse->failed()) {
@@ -385,22 +623,42 @@ class InstagramPublisher
                 'body' => $this->redactResponseBody($publishResponse->body()),
             ]);
 
-            if (! InstagramPublishException::isDocumentedRejection($publishResponse)
-                && (GraphError::isTransientFailure($publishResponse) || InstagramPublishException::isMediaNotReady($publishResponse))) {
+            if (InstagramPublishException::isMediaNotReady($publishResponse)) {
+                $this->rememberWorkflow($workflow);
+
                 throw $this->pendingContainerException($containerId, $workflow, $publishResponse->status());
             }
 
+            if ($this->publishMayHaveGoneOut($publishResponse)) {
+                throw $this->pendingContainerException($containerId, $sentWorkflow, $publishResponse->status());
+            }
+
+            $this->rememberWorkflow($workflow);
             $this->handleApiError($publishResponse);
         }
 
-        $mediaId = $this->requireGraphId(
-            $publishResponse->json()['id'] ?? null,
-            'Instagram publish failed: no media ID returned',
-        );
+        $mediaId = $this->stringId($publishResponse->json('id'));
 
-        $this->rememberPublishedMedia($containerId, $mediaId);
+        if (blank($mediaId)) {
+            throw $this->pendingContainerException($containerId, $sentWorkflow, $publishResponse->status());
+        }
+
+        $this->rememberWorkflow([...$sentWorkflow, 'media_id' => $mediaId]);
 
         return $this->publishedMedia($mediaId, $accessToken);
+    }
+
+    /**
+     * A rate limit is Instagram refusing the request, not an unanswered send,
+     * so it waits for a limit retry instead of being kept as maybe sent.
+     */
+    private function publishMayHaveGoneOut(Response $response): bool
+    {
+        if (GraphError::isRateLimit($response) || InstagramPublishException::isDocumentedRejection($response)) {
+            return false;
+        }
+
+        return GraphError::isTransientFailure($response);
     }
 
     protected function cropFailureException(string $message): SocialPublishException
@@ -433,39 +691,53 @@ class InstagramPublisher
             throw $this->pendingContainerException($containerId, $workflow, $statusResponse->status());
         }
 
-        $statusCode = (string) ($statusResponse->json()['status_code'] ?? '');
+        $statusCode = (string) $statusResponse->json('status_code');
         $status = ContainerStatus::tryFrom($statusCode);
 
-        return match ($status) {
-            ContainerStatus::Finished, ContainerStatus::Published => $status,
-            ContainerStatus::Error => throw $this->mediaProcessingFailedException($statusResponse),
-            ContainerStatus::Expired => throw new InstagramPublishException(
+        if ($status?->isReady()) {
+            return $status;
+        }
+
+        if ($status === ContainerStatus::Error) {
+            $this->rememberNotPublished($workflow);
+
+            throw $this->mediaProcessingFailedException($statusResponse);
+        }
+
+        if ($status === ContainerStatus::Expired) {
+            $this->rememberNotPublished($workflow);
+
+            throw new InstagramPublishException(
                 userMessage: 'Media container expired. Please try again in a few minutes.',
                 category: ErrorCategory::ServerError,
                 rawResponse: $this->redactResponseBody($statusResponse->body()),
-            ),
-            default => throw $this->pendingContainerException(
-                $containerId,
-                $workflow,
-                statusCode: $statusCode !== '' ? $statusCode : null,
-            ),
-        };
+            );
+        }
+
+        throw $this->pendingContainerException(
+            $containerId,
+            $workflow,
+            statusCode: filled($statusCode) ? $statusCode : null,
+        );
     }
 
     /**
-     * Persist the media id before the permalink fetch so a crash after
-     * media_publish can resume with the real id instead of guessing from /media.
+     * @param  array<string, mixed>  $workflow
      */
-    private function rememberPublishedMedia(string $containerId, string $mediaId): void
+    private function rememberNotPublished(array $workflow): void
     {
-        $this->postPlatform->update([
+        transform(PublishCheckpoint::notPublishedFinalContainer($workflow), $this->rememberWorkflow(...));
+    }
+
+    /**
+     * @param  array<string, mixed>  $workflow
+     */
+    private function rememberWorkflow(array $workflow): void
+    {
+        $this->post->writePublication([
             'error_context' => [
-                ...($this->postPlatform->error_context ?? []),
-                PublishCheckpoint::INSTAGRAM_WORKFLOW => [
-                    'stage' => self::WORKFLOW_FINAL_CONTAINER,
-                    'container_id' => $containerId,
-                    'media_id' => $mediaId,
-                ],
+                ...($this->post->error_context ?? []),
+                PublishCheckpoint::INSTAGRAM_WORKFLOW => $workflow,
             ],
         ]);
     }
@@ -487,11 +759,9 @@ class InstagramPublisher
             ];
         }
 
-        $permalink = data_get($permalinkResponse->json(), 'permalink');
-
         return [
             'id' => $mediaId,
-            'url' => $this->stringId($permalink),
+            'url' => $this->stringId($permalinkResponse->json('permalink')),
         ];
     }
 
@@ -500,13 +770,14 @@ class InstagramPublisher
      * and taking data.0 can bind a different post from the same account, so
      * keep the container id until media_publish has checkpointed a media_id.
      *
-     * @return array{id: string, url: string|null}
+     * @return array{id: string, url: null, container_id_only: true}
      */
     private function alreadyPublishedContainer(string $containerId): array
     {
         return [
             'id' => $containerId,
             'url' => null,
+            'container_id_only' => true,
         ];
     }
 
@@ -554,14 +825,15 @@ class InstagramPublisher
     private function mediaProcessingFailedException(Response $response): InstagramPublishException
     {
         $body = $this->redactResponseBody($response->body());
+        $status = $response->json('status');
 
         Log::error('Instagram media processing failed', [
-            'status_code' => data_get($response->json(), 'status_code'),
-            'status' => data_get($response->json(), 'status'),
+            'status_code' => $response->json('status_code'),
+            'status' => $status,
             'body' => $body,
         ]);
 
-        return InstagramPublishException::fromContainerStatus(data_get($response->json(), 'status'), $body);
+        return InstagramPublishException::fromContainerStatus($status, $body);
     }
 
     /**
@@ -592,7 +864,7 @@ class InstagramPublisher
         }
 
         return $this->requireGraphId(
-            data_get($response->json(), 'id'),
+            $response->json('id'),
             "Instagram {$label} creation failed: No container ID returned",
         );
     }

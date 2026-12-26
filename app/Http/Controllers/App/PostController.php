@@ -4,23 +4,21 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\App;
 
-use App\Actions\Analytics\ReadPublicationAnalytics;
+use App\Actions\Post\BuildBoardPageProps;
 use App\Actions\Post\BuildCalendarPageProps;
 use App\Actions\Post\CreatePosts;
 use App\Actions\Post\DeletePost;
-use App\Actions\Post\DuplicatePost;
 use App\Actions\Post\RecoverEmptyDraft;
 use App\Actions\Post\UpdatePost;
 use App\Enums\Post\Action as PostAction;
 use App\Enums\Post\CreatedVia;
 use App\Enums\Post\Status as PostStatus;
 use App\Http\Controllers\App\Concerns\RendersPublishPage;
+use App\Http\Controllers\Concerns\FlashesToast;
 use App\Http\Requests\App\Post\StorePostRequest;
 use App\Http\Requests\App\Post\UpdatePostRequest;
 use App\Models\Post;
-use App\Models\PostPlatform;
 use App\Support\PostStatusRules;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -30,15 +28,11 @@ use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 class PostController extends Controller
 {
-    use RendersPublishPage;
+    use FlashesToast, RendersPublishPage;
 
     public function index(Request $request): Response|RedirectResponse
     {
         $workspace = $request->user()->currentWorkspace;
-
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
 
         $this->authorize('view', $workspace);
 
@@ -62,10 +56,6 @@ class PostController extends Controller
     {
         $workspace = $request->user()->currentWorkspace;
 
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
-
         $this->authorize('view', $workspace);
 
         if ($request->boolean('compose')) {
@@ -84,7 +74,28 @@ class PostController extends Controller
             ]);
         }
 
-        return Inertia::render('posts/Calendar', BuildCalendarPageProps::handle($request, $workspace, null, $view ?? $request->query('view')));
+        return Inertia::render('app/posts/Calendar', BuildCalendarPageProps::handle($request, $workspace, null, $view ?? $request->query('view')));
+    }
+
+    public function board(Request $request): Response|RedirectResponse
+    {
+        $workspace = $request->user()->currentWorkspace;
+
+        $this->authorize('view', $workspace);
+
+        if ($request->boolean('compose')) {
+            $this->authorize('createPost', $workspace);
+
+            return $this->redirectToComposer($request, 'app.posts.board', [
+                'group' => $request->query('group'),
+                'labels' => $request->query('labels'),
+                'untagged' => $request->query('untagged'),
+                'channels' => $request->query('channels'),
+                'tz' => $request->query('tz'),
+            ]);
+        }
+
+        return Inertia::render(BuildBoardPageProps::COMPONENT, BuildBoardPageProps::handle($request, $workspace, null));
     }
 
     public function create(Request $request): RedirectResponse
@@ -99,10 +110,6 @@ class PostController extends Controller
     public function store(StorePostRequest $request): RedirectResponse|HttpResponse
     {
         $workspace = $request->user()->currentWorkspace;
-
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
 
         $this->authorize('createPost', $workspace);
 
@@ -133,29 +140,16 @@ class PostController extends Controller
             default => [],
         };
 
-        return redirect($this->publishPageReturnUrl($tab) ?? route('app.posts.index', $tab))
+        if ($request->filled('queue')) {
+            $this->flashQueuedToast($posts->first(), trans_choice('posts.composer.queue.added', $posts->count(), ['count' => $posts->count()]));
+        }
+
+        return redirect($this->originPageUrl($tab))
             ->with('created_post_ids', $posts->pluck('id')->all());
     }
 
-    public function platformMetrics(Request $request, Post $post, PostPlatform $postPlatform): JsonResponse
+    public function edit(Request $request, Post $post): RedirectResponse
     {
-        $this->authorize('view', $post);
-
-        if ($postPlatform->post_id !== $post->id) {
-            abort(404);
-        }
-
-        return response()->json(app(ReadPublicationAnalytics::class)->forPlatform($postPlatform));
-    }
-
-    public function edit(Request $request, Post $post): Response|RedirectResponse
-    {
-        $workspace = $request->user()->currentWorkspace;
-
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
-
         $this->authorize('view', $post);
 
         if ($request->filled('comment')) {
@@ -172,16 +166,11 @@ class PostController extends Controller
         return redirect()->route('app.posts.index', [
             'edit' => $post->id,
         ]);
-
     }
 
     public function update(UpdatePostRequest $request, Post $post): RedirectResponse
     {
         $workspace = $request->user()->currentWorkspace;
-
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
 
         $this->authorize('update', $post);
 
@@ -190,35 +179,28 @@ class PostController extends Controller
         $action = data_get($result, 'action');
 
         if ($action === PostAction::Finalized) {
-            session()->flash('flash.banner', __('posts.flash.cannot_edit_finalized'));
-            session()->flash('flash.bannerStyle', 'danger');
+            $message = __('posts.flash.cannot_edit_finalized');
 
-            return back();
+            $details = ['post' => $post->id];
+            $url = $this->publishPageReturnUrl([...$details, 'tab' => null]);
+
+            return redirect($url ?? route('app.posts.index', $details))
+                ->with('flash.banner', $message)
+                ->with('flash.bannerStyle', 'danger')
+                ->withErrors(['post' => $message]);
         }
 
-        if ($action === PostAction::Publishing) {
-            return redirect($this->publishPageReturnUrl(['tab' => 'queue']) ?? route('app.posts.index', ['tab' => 'queue']));
-        }
+        $tab = match (true) {
+            in_array($action, [PostAction::Publishing, PostAction::Scheduled], true) => ['tab' => 'queue'],
+            $request->validated('status') === PostStatus::Draft->value => ['tab' => 'drafts'],
+            default => [],
+        };
 
-        if ($action === PostAction::Scheduled) {
-            return redirect($this->publishPageReturnUrl(['tab' => 'queue']) ?? route('app.posts.index', ['post' => $post->id]));
-        }
-
-        $publishPage = $this->publishPageReturnUrl(
-            $request->validated('status') === PostStatus::Draft->value ? ['tab' => 'drafts'] : [],
-        );
-
-        return $publishPage ? redirect($publishPage) : back();
+        return redirect($this->originPageUrl($tab));
     }
 
     public function destroy(Request $request, Post $post): RedirectResponse
     {
-        $workspace = $request->user()->currentWorkspace;
-
-        if (! $workspace) {
-            return redirect()->route('app.workspaces.create');
-        }
-
         $this->authorize('delete', $post);
 
         try {
@@ -238,17 +220,6 @@ class PostController extends Controller
             }
         }
 
-        return redirect($this->publishPageReturnUrl() ?? $this->calendarReturnUrl() ?? route('app.posts.index'));
-    }
-
-    public function duplicate(Request $request, Post $post): RedirectResponse
-    {
-        $this->authorize('duplicate', $post);
-
-        $post->load(['postPlatforms', 'labels']);
-
-        $copy = DuplicatePost::execute($post, $request->user(), $request->input('post_platform_id'));
-
-        return redirect($this->publishPageReturnUrl(['edit' => $copy->id]) ?? route('app.posts.edit', $copy));
+        return redirect($this->originPageUrl());
     }
 }

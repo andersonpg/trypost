@@ -16,6 +16,9 @@ enum ErrorCategory: string
     case Timeout = 'timeout';
     case TokenExpired = 'token_expired';
     case JobFailed = 'job_failed';
+    case Refused = 'refused';
+    case InsufficientBalance = 'insufficient_balance';
+    case DailyLimit = 'daily_limit';
 
     public function isResumable(): bool
     {
@@ -28,9 +31,33 @@ enum ErrorCategory: string
     public function needsUserAction(): bool
     {
         return match ($this) {
-            self::MediaFormat, self::RateLimit, self::Permission, self::ContentPolicy => true,
+            self::MediaFormat, self::RateLimit, self::Permission, self::ContentPolicy, self::InsufficientBalance, self::DailyLimit => true,
             default => false,
         };
+    }
+
+    public function isRetryableByUser(): bool
+    {
+        return match ($this) {
+            self::InsufficientBalance => true,
+            self::MediaFormat,
+            self::RateLimit,
+            self::Permission,
+            self::ContentPolicy,
+            self::ServerError,
+            self::Unknown,
+            self::PlatformUnavailable,
+            self::Timeout,
+            self::TokenExpired,
+            self::JobFailed,
+            self::Refused,
+            self::DailyLimit => false,
+        };
+    }
+
+    public static function fromValueOrUnknown(?string $category): self
+    {
+        return self::tryFrom((string) $category) ?? self::Unknown;
     }
 
     /**

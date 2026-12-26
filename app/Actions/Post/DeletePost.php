@@ -18,6 +18,9 @@ use Illuminate\Validation\ValidationException;
 class DeletePost
 {
     /**
+     * Locks the publication rows before the post, the same order the analytics
+     * writers use, so a delete overlapping a metrics write cannot deadlock.
+     *
      * @throws ValidationException
      */
     public static function execute(Post $post, bool $respectStatus = false): void
@@ -27,6 +30,12 @@ class DeletePost
         $isImported = $post->origin === Origin::Network;
 
         $deleted = DB::transaction(function () use ($post, $postId, $respectStatus): bool {
+            AnalyticsPublication::query()
+                ->where('post_id', $postId)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->pluck('id');
+
             $locked = Post::query()->whereKey($postId)->lockForUpdate()->first();
 
             if ($locked === null) {
@@ -37,20 +46,16 @@ class DeletePost
                 throw ValidationException::withMessages(['post' => __('posts.flash.cannot_delete_published')]);
             }
 
-            $googleBusinessIds = $post->postPlatforms()
-                ->where('platform', Platform::GoogleBusiness)
-                ->pluck('id');
-
             AnalyticsPublication::query()
-                ->whereIn('post_platform_id', $post->postPlatforms()->pluck('id')->all())
+                ->where('post_id', $post->id)
                 ->update(['post_dismissed_at' => now()]);
 
             DeleteOwnedMedia::forPosts([$postId]);
             $post->delete();
 
-            DB::afterCommit(fn () => $googleBusinessIds->each(
-                fn (string $id) => app(GoogleBusinessDerivativeCleaner::class)->cleanup($id),
-            ));
+            if ($post->platform === Platform::GoogleBusiness) {
+                DB::afterCommit(fn () => app(GoogleBusinessDerivativeCleaner::class)->cleanup($post));
+            }
 
             return true;
         });

@@ -6,7 +6,6 @@ namespace App\Jobs\Analytics;
 
 use App\Actions\Analytics\ResolveAnalyticsAccountKey;
 use App\Actions\Analytics\WriteAccountDailySnapshot;
-use App\Enums\Analytics\ObservationProvenance;
 use App\Exceptions\Analytics\AnalyticsCollectionException;
 use App\Models\AnalyticsAccountDailySnapshot;
 use App\Models\SocialAccount;
@@ -70,20 +69,17 @@ class CollectAccountDailySnapshot implements ShouldQueue
             return;
         }
 
-        $account = SocialAccount::query()
-            ->connected()
+        $channel = SocialAccount::query()
+            ->collectingAnalytics()
             ->find($this->socialAccountId);
 
-        if (! $account
-            || ! $collectors->supports($account->platform)) {
+        if (! $channel?->workspace->account->hasAppAccess()
+            || ! $collectors->supports($channel->platform)) {
             return;
         }
 
         $alreadyCollected = AnalyticsAccountDailySnapshot::query()
-            ->where('workspace_id', $account->workspace_id)
-            ->where('social_account_key', $accountKeys->for($account))
-            ->where('date', $this->observationDate)
-            ->where('provenance', ObservationProvenance::Actual)
+            ->observedOn($channel->workspace_id, $accountKeys->for($channel), $this->observationDate)
             ->exists();
 
         if ($alreadyCollected) {
@@ -91,28 +87,32 @@ class CollectAccountDailySnapshot implements ShouldQueue
         }
 
         try {
-            $observation = $collectors->for($account->platform)->collect(
-                $account,
+            $observation = $collectors->for($channel->platform)->collect(
+                $channel,
                 CarbonImmutable::parse($this->observationDate, 'UTC'),
             );
-            $writer->handle($account, $observation);
-            $log->record($account, 'followers', $this->observationDate, $this->attempts(), 'actual');
+            $writer->handle($channel, $observation);
+            $log->record($channel, 'followers', $this->observationDate, $this->attempts(), 'actual');
         } catch (AnalyticsCollectionException $exception) {
+            if ($exception->skipped) {
+                return;
+            }
+
             if (in_array($exception->category, ['authentication', 'permission'], true)) {
-                $log->record($account, 'followers', $this->observationDate, $this->attempts(), $exception->category);
+                $log->record($channel, 'followers', $this->observationDate, $this->attempts(), $exception->category);
 
                 return;
             }
 
             if (! in_array($exception->category, ['transient', 'rate_limited'], true)) {
-                $log->record($account, 'followers', $this->observationDate, $this->attempts(), $exception->category);
+                $log->record($channel, 'followers', $this->observationDate, $this->attempts(), $exception->category);
 
                 return;
             }
 
-            $this->retryTransient($account, $exception->category, $exception->retryAt, $log);
+            $this->retryTransient($channel, $exception->category, $exception->retryAt, $log);
         } catch (ConnectionException) {
-            $this->retryTransient($account, 'transient', null, $log);
+            $this->retryTransient($channel, 'transient', null, $log);
         }
     }
 

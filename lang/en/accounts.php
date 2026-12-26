@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     'bluesky' => [
         'title' => 'Connect Bluesky',
@@ -54,6 +56,7 @@ return [
         'description' => 'Features depend on the type of Instagram account you have and the connection you choose.',
         'professional_title' => 'Professional',
         'professional_types' => '(Business & Creator)',
+        'facebook_types' => '(linked to a Facebook Page)',
         'badge' => 'Automatic posting',
         'features' => [
             'automatic' => [
@@ -64,11 +67,13 @@ return [
                 'title' => 'Sent post metrics',
                 'description' => 'View past post performance',
             ],
+            'music' => [
+                'title' => 'Music on reels',
+                'description' => 'Add a track from Instagram\'s library',
+            ],
         ],
         'connect' => 'Connect to Instagram',
         'convert_hint' => 'Instagram will prompt you to easily convert to a professional account if needed.',
-        'facebook_link' => 'Connect Instagram through Facebook',
-        'facebook_suffix' => 'if your Instagram account is currently linked to Facebook.',
         'help' => [
             'account_type' => 'Finding your Instagram account type',
             'convert' => 'Converting your Instagram account to a Professional account',
@@ -187,7 +192,7 @@ return [
             'no_facebook_instagram_pages' => 'No Facebook Pages with linked Instagram accounts found.',
             'no_youtube_channels' => 'No YouTube channels found. Please create a channel first.',
             'not_linkedin_admin' => 'You are not an administrator of any LinkedIn page.',
-            'no_google_business_locations' => 'No Google Business Profile locations found. Verify your business first.',
+            'no_google_business_locations' => 'No Google Business locations found. Verify your business first.',
             'location_not_found' => 'Location not found.',
         ],
     ],

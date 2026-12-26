@@ -117,7 +117,7 @@ return [
         'redirect' => env('DISCORD_CLIENT_REDIRECT'),
     ],
 
-    // Google Business Profile — dedicated OAuth app, isolated from 'google'
+    // Google Business — dedicated OAuth app, isolated from 'google'
     // (YouTube) so adding the sensitive business.manage scope never triggers
     // Google to re-review the YouTube app's already-verified scope set.
     'google-business' => [
@@ -130,10 +130,20 @@ return [
         'id' => env('GTM_ID'),
     ],
 
+    'affonso' => [
+        'id' => env('AFFONSO_ID'),
+        'cookie_duration' => (int) env('AFFONSO_COOKIE_DURATION', 30),
+        'api_key' => env('AFFONSO_API_KEY'),
+    ],
+
     'posthog' => [
         'enabled' => (bool) env('POSTHOG_ENABLED', false),
         'api_key' => env('POSTHOG_API_KEY'),
         'host' => env('POSTHOG_HOST', 'https://us.i.posthog.com'),
+    ],
+
+    'giphy' => [
+        'api_key' => env('GIPHY_API_KEY'),
     ],
 
     'unsplash' => [

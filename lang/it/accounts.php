@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     'bluesky' => [
         'title' => 'Collega Bluesky',
@@ -54,6 +56,7 @@ return [
         'description' => 'Le funzionalità dipendono dal tipo di account Instagram che hai e dal collegamento che scegli.',
         'professional_title' => 'Professionale',
         'professional_types' => '(Azienda e Creator)',
+        'facebook_types' => '(collegato a una Pagina Facebook)',
         'badge' => 'Pubblicazione automatica',
         'features' => [
             'automatic' => [
@@ -64,11 +67,13 @@ return [
                 'title' => 'Metriche dei post inviati',
                 'description' => 'Visualizza il rendimento dei post passati',
             ],
+            'music' => [
+                'title' => 'Musica nei reel',
+                'description' => 'Aggiungi un brano dalla libreria di Instagram',
+            ],
         ],
         'connect' => 'Collega a Instagram',
         'convert_hint' => 'Se necessario, Instagram ti chiederà di passare facilmente a un account professionale.',
-        'facebook_link' => 'Collega Instagram tramite Facebook',
-        'facebook_suffix' => 'se il tuo account Instagram è attualmente collegato a Facebook.',
         'help' => [
             'account_type' => 'Scoprire il tipo del tuo account Instagram',
             'convert' => 'Convertire il tuo account Instagram in un account professionale',
@@ -187,7 +192,7 @@ return [
             'no_facebook_instagram_pages' => 'Nessuna pagina Facebook con account Instagram collegati trovata.',
             'no_youtube_channels' => 'Nessun canale YouTube trovato. Crea prima un canale.',
             'not_linkedin_admin' => 'Non sei amministratore di alcuna pagina LinkedIn.',
-            'no_google_business_locations' => 'Nessuna sede di Google Business Profile trovata. Verifica prima la tua attività.',
+            'no_google_business_locations' => 'Nessuna sede di Google Business trovata. Verifica prima la tua attività.',
             'location_not_found' => 'Sede non trovata.',
         ],
     ],

@@ -28,7 +28,7 @@ class AnalyticsPublicationFactory extends Factory
             'workspace_id' => Workspace::factory(),
             'social_account_id' => null,
             'social_account_key' => fake()->uuid(),
-            'post_platform_id' => null,
+            'post_id' => null,
             'network' => Platform::Instagram->network(),
             'platform_user_id' => fake()->uuid(),
             'platform' => Platform::Instagram,
@@ -44,10 +44,16 @@ class AnalyticsPublicationFactory extends Factory
             'account_display_name' => fake()->name(),
             'account_username' => fake()->userName(),
             'account_avatar_url' => fake()->imageUrl(),
-            'first_seen_at' => now(),
-            'last_seen_at' => now(),
+            'first_seen_at' => now()->subHour(),
+            'last_seen_at' => now()->subHour(),
             'provider_synced_at' => now(),
             'provider_metadata' => null,
         ];
+    }
+
+    /** @param array<string, mixed> $poll */
+    public function withPoll(array $poll): static
+    {
+        return $this->state(fn (): array => ['provider_metadata' => ['poll' => $poll]]);
     }
 }

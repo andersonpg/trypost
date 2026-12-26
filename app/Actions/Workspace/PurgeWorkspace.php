@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Actions\Workspace;
 
+use App\Actions\Analytics\PurgeYouTubeData;
 use App\Actions\Media\DeleteOwnedMedia;
 use App\Enums\SocialAccount\Platform;
-use App\Models\PostPlatform;
+use App\Jobs\RevokeGoogleGrant;
+use App\Models\Post;
+use App\Models\SocialAccount;
 use App\Models\Workspace;
 use App\Support\Social\GoogleBusinessDerivativeCleaner;
+use App\Support\Social\GoogleGrantUsage;
 
 class PurgeWorkspace
 {
@@ -18,11 +22,17 @@ class PurgeWorkspace
      */
     public static function execute(Workspace $workspace): void
     {
-        PostPlatform::query()
+        $workspace->posts()
             ->where('platform', Platform::GoogleBusiness)
-            ->whereIn('post_id', $workspace->posts()->select('id'))
-            ->pluck('id')
-            ->each(fn (string $id) => app(GoogleBusinessDerivativeCleaner::class)->cleanup($id));
+            ->select(['id'])
+            ->each(fn (Post $post) => app(GoogleBusinessDerivativeCleaner::class)->cleanup($post));
+
+        $workspace->socialAccounts()
+            ->whereIn('platform', GoogleGrantUsage::PLATFORMS)
+            ->each(function (SocialAccount $account): void {
+                PurgeYouTubeData::forChannel($account);
+                RevokeGoogleGrant::queueFor($account);
+            });
 
         DeleteOwnedMedia::forWorkspace($workspace);
         $workspace->delete();

@@ -1,18 +1,22 @@
 import { InertiaLinkProps } from '@inertiajs/vue3';
 import type { Component } from 'vue';
 
-import type { ContentTypeMediaRule } from '@/lib/contentTypeMediaRules';
-import type { CropPresetValue } from '@/lib/mediaEditor';
+import type { ContentTypeMediaRule } from '@/lib/app/contentTypeMediaRules';
 import type {
     DefaultPostAction,
     Theme,
     TimeFormat,
     WeekStart,
 } from '@/preferences';
-import type { AuthPlan, Features, PlanOption } from '@/types/plan';
+import type { CropPresetValue } from '@/types/app/crop-preset';
+import type { AuthPlan, Features, PlanOption } from '@/types/app/plan';
+import type { PostingStreak } from '@/types/app/posting-streak';
+import type { WalletStatus, XPublishPrices } from '@/types/app/wallet';
+import type { ScrollChangelogEntries, SharedChangelog } from '@/types/changelog';
 
-export type { AuthPlan, BillingInterval, Features, PlanOption } from '@/types/plan';
-export type { WelcomeStep } from '@/types/welcome';
+export type { AuthPlan, Features, PlanOption } from '@/types/app/plan';
+export type { BillingInterval } from '@/types/billing';
+export type { WelcomeStep } from '@/types/app/welcome';
 
 export interface Workspace {
     id: string;
@@ -56,6 +60,7 @@ export interface FlashData {
     warning?: string;
     info?: string;
     plainToken?: string;
+    conversion_event?: string;
     createdLabel?: { id: string; name: string; color: string };
     [key: string]: unknown;
 }
@@ -86,7 +91,7 @@ export interface CanvaPresetOption {
 }
 
 export interface MediaSourceOption {
-    source: 'google_drive' | 'google_photos' | 'canva' | 'unsplash';
+    source: 'google_drive' | 'google_photos' | 'canva' | 'giphy' | 'unsplash';
     label: string;
     config: Record<string, string>;
     presets?: CanvaPresetOption[];
@@ -112,13 +117,29 @@ export interface SharedData {
     plans?: PlanOption[];
     mediaSources?: { menu: MediaSourceOption[] } | null;
     referralSources?: string[] | null;
+    mcpPrompt?: { mcp_url: string } | null;
+    postingStreak?: PostingStreak | null;
+    changelog?: SharedChangelog | null;
+    changelogEntries?: ScrollChangelogEntries;
     mediaUploadLimits?: MediaUploadLimits | null;
+    toursEnabled?: boolean;
+    walletStatus?: WalletStatus | null;
+    xLinkTlds?: string[];
+    xPublishPrices?: XPublishPrices;
+    languages?: Language[];
+    applicationUrl: string;
+    env: string;
+    impersonating: boolean;
+    tracking: boolean;
     [key: string]: unknown;
 }
 
 export type AppPageProps<
     T extends Record<string, unknown> = Record<string, unknown>,
 > = T & SharedData;
+
+/** A provider people sign in with besides their password. */
+export type SocialProvider = 'google' | 'github';
 
 export interface User {
     id: string;
@@ -133,6 +154,7 @@ export interface User {
     week_starts_on: WeekStart;
     default_post_action: DefaultPostAction;
     email_verified_at: string | null;
+    can_access_admin: boolean;
     created_at: string;
     updated_at: string;
     [key: string]: unknown;

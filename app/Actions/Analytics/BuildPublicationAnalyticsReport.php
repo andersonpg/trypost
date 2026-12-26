@@ -8,13 +8,15 @@ use App\Dto\Analytics\DateRange;
 use App\Dto\Analytics\PublicationFilter;
 use App\Enums\Analytics\MetricAvailability;
 use App\Enums\Analytics\MetricKey;
+use App\Enums\Analytics\PublicationAvailability;
 use App\Enums\User\WeekStart;
-use App\Models\PostPlatform;
+use App\Models\Post;
 use App\Models\Workspace;
 use App\Support\Analytics\MetricComparison;
 use App\Support\Analytics\PeriodBuckets;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\LazyCollection;
 
 class BuildPublicationAnalyticsReport
@@ -40,8 +42,6 @@ class BuildPublicationAnalyticsReport
      */
     public function execute(Workspace $workspace, DateRange $previous, DateRange $current, ?array $accountKeys = null, WeekStart $weekStart = WeekStart::DEFAULT, ?PublicationFilter $filter = null): array
     {
-        $currentTotals = $this->emptyTotals();
-        $previousTotals = $this->emptyTotals();
         $currentAccounts = [];
         $previousAccounts = [];
         $topReactions = [];
@@ -60,7 +60,6 @@ class BuildPublicationAnalyticsReport
             $key = $row->social_account_key;
 
             if (! $current->contains($row->provider_published_at)) {
-                $previousTotals = $this->addTotals($previousTotals, $row);
                 $previousAccounts[$key] = $this->addTotals(
                     data_get($previousAccounts, $key, $this->emptyTotals()),
                     $row,
@@ -69,7 +68,6 @@ class BuildPublicationAnalyticsReport
                 continue;
             }
 
-            $currentTotals = $this->addTotals($currentTotals, $row);
             $account = data_get($currentAccounts, $key, ['row' => $row, 'totals' => $this->emptyTotals()]);
             $account['totals'] = $this->addTotals(data_get($account, 'totals'), $row);
             $currentAccounts[$key] = $account;
@@ -83,6 +81,8 @@ class BuildPublicationAnalyticsReport
             }
         }
 
+        $currentTotals = $this->combinedTotals(collect($currentAccounts)->pluck('totals')->all());
+        $previousTotals = $this->combinedTotals(collect($previousAccounts)->values()->all());
         $postAccounts = [];
 
         foreach ($currentAccounts as $key => $account) {
@@ -104,21 +104,24 @@ class BuildPublicationAnalyticsReport
                 $bucket['accounts'][$key] = $count;
             }
 
-            $bucket['total'] = array_sum(data_get($bucket, 'accounts'));
+            $bucket['total'] = collect(data_get($bucket, 'accounts'))->sum();
         }
         unset($bucket);
+
+        $postMedia = $this->postMedia([...$topReactions, ...$topComments]);
 
         return [
             'current_totals' => $this->finalizeTotals($currentTotals),
             'previous_totals' => $this->finalizeTotals($previousTotals),
             'posts' => [
                 'resolution' => $this->buckets->resolution($current),
+                'total' => data_get($currentTotals, 'posts'),
                 'accounts' => $postAccounts,
                 'buckets' => $buckets,
             ],
             'top_posts' => [
-                'reactions' => $this->top($topReactions),
-                'comments' => $this->top($topComments),
+                'reactions' => $this->top($topReactions, $postMedia),
+                'comments' => $this->top($topComments, $postMedia),
             ],
             'performance' => $this->performance($currentAccounts, $previousAccounts),
         ];
@@ -140,11 +143,11 @@ class BuildPublicationAnalyticsReport
     public function query(Workspace $workspace, CarbonImmutable $start, CarbonImmutable $end, ?array $accountKeys = null, ?PublicationFilter $filter = null): Builder
     {
         return $this->latestSnapshots->execute($workspace->id, $accountKeys, $start, $end)
-            ->leftJoin((new PostPlatform)->getTable().' as destination', 'destination.id', '=', 'publication.post_platform_id')
+            ->leftJoin((new Post)->getTable().' as destination', 'destination.id', '=', 'publication.post_id')
             ->when($filter !== null, fn (Builder $filtered): Builder => $filter->apply($filtered))
             ->select([
                 'publication.id', 'publication.social_account_key', 'publication.social_account_id',
-                'publication.post_platform_id', 'destination.post_id', 'publication.platform', 'publication.network',
+                'publication.post_id', 'publication.platform', 'publication.network',
                 'publication.account_display_name', 'publication.account_username',
                 'publication.account_avatar_url', 'publication.remote_id',
                 'publication.provider_published_at', 'publication.origin', 'publication.content_type',
@@ -236,6 +239,21 @@ class BuildPublicationAnalyticsReport
         return $totals;
     }
 
+    /**
+     * @param  list<array<string, int|bool>>  $accounts
+     * @return array<string, int|bool>
+     */
+    private function combinedTotals(array $accounts): array
+    {
+        $accounts = collect($accounts);
+        [$flags, $counts] = collect($this->emptyTotals())->partition(fn (int|bool $empty): bool => is_bool($empty));
+
+        return [
+            ...$counts->map(fn (int $empty, string $field): int => $accounts->sum($field)),
+            ...$flags->map(fn (bool $empty, string $field): bool => $accounts->contains($field, true)),
+        ];
+    }
+
     /** @param array<string, mixed> $metrics */
     private function measured(array $metrics, MetricKey $key): ?int
     {
@@ -290,30 +308,48 @@ class BuildPublicationAnalyticsReport
         }
     }
 
-    /** @return list<array<string, mixed>> */
-    private function top(array $rows): array
+    /**
+     * The first image or video of each ranked post, keyed by post id.
+     *
+     * @param  list<object>  $rows
+     * @return Collection<string, array<string, mixed>>
+     */
+    private function postMedia(array $rows): Collection
     {
-        return array_map(function (object $row): array {
-            return [
-                'id' => $row->id,
-                'post_platform_id' => $row->post_platform_id,
-                'post_id' => $row->post_id,
-                'social_account_key' => $row->social_account_key,
-                'platform' => $row->platform,
-                'name' => $row->account_display_name,
-                'username' => $row->account_username,
-                'avatar_url' => $row->account_avatar_url,
-                'origin' => $row->origin,
-                'content_type' => $row->content_type,
-                'availability' => $row->availability,
-                'published_at' => $row->provider_published_at,
-                'permalink' => $row->permalink,
-                'excerpt' => $row->excerpt,
-                'preview_metadata' => $row->preview_metadata ? json_decode((string) $row->preview_metadata, true) : null,
-                'reactions' => $row->reactions_count === null ? null : (int) $row->reactions_count,
-                'comments' => $row->comments_count === null ? null : (int) $row->comments_count,
-            ];
-        }, $rows);
+        return Post::query()
+            ->whereKey(collect($rows)->pluck('post_id')->filter())
+            ->get(['id', 'media'])
+            ->mapWithKeys(fn (Post $post): array => [$post->id => $post->coverMedia()?->toArray()])
+            ->filter();
+    }
+
+    /**
+     * @param  list<object>  $rows
+     * @param  Collection<string, array<string, mixed>>  $postMedia
+     * @return list<array<string, mixed>>
+     */
+    private function top(array $rows, Collection $postMedia): array
+    {
+        return collect($rows)->values()->map(fn (object $row, int $index): array => [
+            'id' => $row->id,
+            'rank' => $index + 1,
+            'post_id' => $row->post_id,
+            'social_account_key' => $row->social_account_key,
+            'platform' => $row->platform,
+            'name' => $row->account_display_name,
+            'username' => $row->account_username,
+            'avatar_url' => $row->account_avatar_url,
+            'origin' => $row->origin,
+            'content_type' => $row->content_type,
+            'availability' => $row->availability,
+            'published_at' => $row->provider_published_at,
+            'permalink' => PublicationAvailability::from($row->availability)->visiblePermalink($row->permalink),
+            'excerpt' => $row->excerpt,
+            'preview_metadata' => $row->preview_metadata ? json_decode((string) $row->preview_metadata, true) : null,
+            'media' => $postMedia->get((string) $row->post_id),
+            'reactions' => $row->reactions_count === null ? null : (int) $row->reactions_count,
+            'comments' => $row->comments_count === null ? null : (int) $row->comments_count,
+        ])->all();
     }
 
     /** @return list<array<string, mixed>> */

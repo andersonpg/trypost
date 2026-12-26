@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Auth;
 
 use App\Enums\SocialAccount\Platform as SocialPlatform;
+use App\Models\SocialAccount;
+use App\Support\Analytics\ChannelAvatarFiles;
+use App\Support\Social\GoogleGrantUsage;
 use App\Support\Social\PendingConnection;
 use Exception;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
@@ -20,13 +24,6 @@ class YouTubeController extends SocialController
     protected string $driver = 'google';
 
     protected SocialPlatform $platform = SocialPlatform::YouTube;
-
-    protected array $scopes = [
-        'https://www.googleapis.com/auth/youtube.upload',
-        'https://www.googleapis.com/auth/youtube.readonly',
-        'https://www.googleapis.com/auth/youtube.force-ssl',
-        'https://www.googleapis.com/auth/yt-analytics.readonly',
-    ];
 
     public function connect(Request $request): Response
     {
@@ -47,17 +44,18 @@ class YouTubeController extends SocialController
 
         try {
             $socialUser = Socialite::driver($this->driver)->user();
+            GoogleGrantUsage::markPending((string) $socialUser->getId());
 
-            $scopes = $this->reportedScopes($socialUser->approvedScopes, $this->scopes);
+            $scopes = $this->reportedScopes($socialUser->approvedScopes);
             $refusal = $this->refusalForMissingPublishScopes($scopes);
 
-            if ($refusal !== null) {
+            if (filled($refusal)) {
                 return $refusal;
             }
 
             $channels = $this->fetchChannels($socialUser->token);
 
-            if (empty($channels)) {
+            if (blank($channels)) {
                 return $this->failConnection('no_youtube_channels');
             }
 
@@ -95,11 +93,10 @@ class YouTubeController extends SocialController
     {
         return Inertia::location(
             Socialite::driver($this->driver)
-                ->scopes($this->scopes)
+                ->scopes($this->consentScopes())
                 ->with([
                     'access_type' => 'offline',
                     'prompt' => 'select_account consent',
-                    'include_granted_scopes' => 'true',
                 ])
                 ->redirect()
                 ->getTargetUrl()
@@ -141,5 +138,19 @@ class YouTubeController extends SocialController
 
             return [];
         }
+    }
+
+    /**
+     * A channel kept after its YouTube data expired keeps its photo until it is reconnected.
+     *
+     * @return Collection<int, string>
+     */
+    protected function avatarsReplacedBy(?SocialAccount $reconnect): Collection
+    {
+        if (blank($reconnect)) {
+            return collect();
+        }
+
+        return ChannelAvatarFiles::of($reconnect);
     }
 }

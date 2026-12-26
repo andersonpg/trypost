@@ -6,6 +6,8 @@ namespace App\Actions\Post\Queue;
 
 use App\Models\Post;
 use App\Models\SocialAccount;
+use App\Models\User;
+use App\Support\ChannelPermissions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -18,9 +20,9 @@ class ReorderChannelQueue
      *
      * @param  list<string>  $postIds
      */
-    public static function handle(SocialAccount $channel, array $postIds): void
+    public static function handle(SocialAccount $channel, array $postIds, User $actor): void
     {
-        ReflowChannelQueue::withLock([$channel->id], function () use ($channel, $postIds): void {
+        ReflowChannelQueue::withLock([$channel->id], function () use ($channel, $postIds, $actor): void {
             $queued = Post::query()
                 ->queuedOn($channel->id, now()->addMinute())
                 ->orderBy('scheduled_at')
@@ -35,13 +37,18 @@ class ReorderChannelQueue
 
             $slots = $queued->pluck('scheduled_at')->sort()->values();
 
-            DB::transaction(function () use ($postIds, $queued, $slots): void {
-                foreach (array_values($postIds) as $index => $postId) {
+            $slotsById = collect(array_values($postIds))->mapWithKeys(fn (string $postId, int $index): array => [$postId => $slots[$index]]);
+
+            DB::transaction(function () use ($queued, $slotsById, $channel, $actor): void {
+                foreach ($slotsById->sortKeys(SORT_STRING) as $postId => $slot) {
                     $post = $queued->get($postId);
 
-                    if (! $post->scheduled_at->equalTo($slots[$index])) {
-                        ReflowChannelQueue::updateIfScheduled($post, ['scheduled_at' => $slots[$index]]);
+                    if ($post->scheduled_at->equalTo($slot)) {
+                        continue;
                     }
+
+                    ChannelPermissions::ensureScheduledPostCanChange($channel, $post, $actor, 'post_ids');
+                    ReflowChannelQueue::updateIfScheduled($post, ['scheduled_at' => $slot]);
                 }
             });
         });

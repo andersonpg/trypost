@@ -13,12 +13,13 @@ use App\Enums\SocialAccount\Platform;
 use App\Enums\User\Locale;
 use App\Exceptions\Social\ErrorCategory;
 use App\Exceptions\Social\GoogleBusinessPublishException;
-use App\Models\PostPlatform;
+use App\Models\Post;
 use App\Models\SocialAccount;
 use App\Services\Media\MediaOptimizer;
 use App\Services\Social\Concerns\HasSocialHttpClient;
 use App\Support\GoogleBusinessResourceName;
 use App\Support\Social\GoogleBusinessDerivativeCleaner;
+use App\Support\Social\PublishContentValidator;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Log;
@@ -29,14 +30,14 @@ class GoogleBusinessPublisher
 {
     use HasSocialHttpClient;
 
-    public function publish(PostPlatform $postPlatform): array
+    public function publish(Post $post): array
     {
         $state = null;
 
         try {
-            $this->validateContentLength($postPlatform);
+            PublishContentValidator::validate($post);
 
-            $account = $postPlatform->socialAccount;
+            $account = $post->socialAccount;
 
             if ($account->needsProactiveTokenRefresh()) {
                 app(ConnectionVerifier::class)->refreshToken($account);
@@ -51,8 +52,8 @@ class GoogleBusinessPublisher
             $created = $this->post(
                 $account->access_token,
                 $this->url('local_posts_api', "/{$locationId}/localPosts"),
-                $this->payload($postPlatform),
-                'Google Business Profile post creation failed',
+                $this->payload($post),
+                'Google Business post creation failed',
             );
             $state = LocalPostState::fromApi(data_get($created, 'state'));
 
@@ -63,7 +64,7 @@ class GoogleBusinessPublisher
             ];
         } finally {
             if (! $state?->isPendingReview()) {
-                app(GoogleBusinessDerivativeCleaner::class)->cleanup($postPlatform->id);
+                app(GoogleBusinessDerivativeCleaner::class)->cleanup($post);
             }
         }
     }
@@ -93,7 +94,7 @@ class GoogleBusinessPublisher
         $payload = $this->getOrNull(
             $accessToken,
             $this->url('local_posts_api', "/{$fullLocationName}/media/profile"),
-            'Google Business Profile location profile photo fetch failed',
+            'Google Business location profile photo fetch failed',
             ['location' => $fullLocationName],
         );
         $url = data_get($payload, 'thumbnailUrl') ?: data_get($payload, 'googleUrl');
@@ -106,34 +107,32 @@ class GoogleBusinessPublisher
      */
     public function fetchLocalPost(SocialAccount $account, string $localPostName): array
     {
-        return $this->get(
-            $account->access_token,
-            $this->url('local_posts_api', "/{$localPostName}"),
-            [],
-            'Google Business Profile post lookup failed',
-            level: 'warning',
-        );
+        $response = $this->socialHttp()->withToken($account->access_token)->get($this->url('local_posts_api', "/{$localPostName}"));
+
+        if (! $response->successful()) {
+            throw GoogleBusinessPublishException::fromApiResponse($response);
+        }
+
+        return $response->json() ?? [];
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function payload(PostPlatform $postPlatform): array
+    private function payload(Post $post): array
     {
-        $topicType = TopicType::fromMeta(data_get($postPlatform->meta, 'topic_type'));
-        $locale = $postPlatform->post->user?->locale ?? Locale::DEFAULT;
+        $topicType = TopicType::fromMeta(data_get($post->meta, 'topic_type'));
+        $locale = $post->user?->locale ?? Locale::DEFAULT;
 
         return [
             'languageCode' => $locale->bcp47(),
-            'summary' => $postPlatform->post->content
-                ? app(ContentSanitizer::class)->sanitize($postPlatform->post->content, Platform::GoogleBusiness)
-                : '',
+            'summary' => app(ContentSanitizer::class)->forPost($post) ?? '',
             'topicType' => $topicType->value,
             ...array_filter([
-                'callToAction' => $this->callToAction($postPlatform, $topicType),
-                'media' => $this->photo($postPlatform),
-                'event' => $topicType->requiresEvent() ? $this->event($postPlatform, $topicType) : null,
-                'offer' => $topicType === TopicType::Offer ? $this->offer($postPlatform) : null,
+                'callToAction' => $this->callToAction($post, $topicType),
+                'media' => $this->photo($post),
+                'event' => $topicType->requiresEvent() ? $this->event($post, $topicType) : null,
+                'offer' => $topicType === TopicType::Offer ? $this->offer($post) : null,
             ]),
         ];
     }
@@ -141,9 +140,9 @@ class GoogleBusinessPublisher
     /**
      * @return array{actionType: string, url?: mixed}|null
      */
-    private function callToAction(PostPlatform $postPlatform, TopicType $topicType): ?array
+    private function callToAction(Post $post, TopicType $topicType): ?array
     {
-        $action = CtaAction::fromMeta(data_get($postPlatform->meta, 'call_to_action.action_type'));
+        $action = CtaAction::fromMeta(data_get($post->meta, 'call_to_action.action_type'));
 
         if (! $topicType->allowsCallToAction() || $action === CtaAction::None) {
             return null;
@@ -152,7 +151,7 @@ class GoogleBusinessPublisher
         return [
             'actionType' => $action->value,
             ...($action->requiresUrl() ? [
-                'url' => data_get($postPlatform->meta, 'call_to_action.url'),
+                'url' => data_get($post->meta, 'call_to_action.url'),
             ] : []),
         ];
     }
@@ -160,19 +159,19 @@ class GoogleBusinessPublisher
     /**
      * @return list<array{mediaFormat: string, sourceUrl: string}>|null
      */
-    private function photo(PostPlatform $postPlatform): ?array
+    private function photo(Post $post): ?array
     {
-        $media = $postPlatform->post->mediaItems->first(
+        $media = $post->mediaItems->first(
             fn (MediaItem $item): bool => $item->isImage() && ! MediaType::isGif($item->mime_type),
         );
 
         return $media ? [[
             'mediaFormat' => 'PHOTO',
-            'sourceUrl' => $this->imageSourceUrl($media, $postPlatform->id),
+            'sourceUrl' => $this->imageSourceUrl($media, $post),
         ]] : null;
     }
 
-    private function imageSourceUrl(MediaItem $media, string $postPlatformId): string
+    private function imageSourceUrl(MediaItem $media, Post $post): string
     {
         if (blank($media->path) || ! Storage::exists($media->path)) {
             return $media->url;
@@ -188,16 +187,11 @@ class GoogleBusinessPublisher
         try {
             file_put_contents($input, Storage::get($media->path));
             $optimized = app(MediaOptimizer::class)->optimizeImage($input, Platform::GoogleBusiness);
-            $path = GoogleBusinessDerivativeCleaner::pathFor($postPlatformId);
+            $path = GoogleBusinessDerivativeCleaner::pathFor($post);
             Storage::put($path, file_get_contents($optimized));
 
             return Storage::url($path);
-        } catch (Throwable $e) {
-            Log::warning('Google Business Profile image derivative failed; sending the original', [
-                'path' => $media->path,
-                'error' => $e->getMessage(),
-            ]);
-
+        } catch (Throwable) {
             return $media->url;
         } finally {
             @unlink($input);
@@ -211,22 +205,22 @@ class GoogleBusinessPublisher
     /**
      * @return array{title: string, schedule: array<string, mixed>}
      */
-    private function event(PostPlatform $postPlatform, TopicType $topicType): array
+    private function event(Post $post, TopicType $topicType): array
     {
         $datesRequired = __('posts.errors.google_business.event_dates_required');
 
         return [
             'title' => $this->required(
-                data_get($postPlatform->meta, 'event.title'),
+                data_get($post->meta, 'event.title'),
                 $topicType === TopicType::Offer
                     ? __('posts.form.google_business.offer_title_required')
                     : __('posts.form.google_business.event_title_required'),
             ),
             'schedule' => array_filter([
-                'startDate' => $this->dateParts($this->required(data_get($postPlatform->meta, 'event.start_date'), $datesRequired)),
-                'endDate' => $this->dateParts($this->required(data_get($postPlatform->meta, 'event.end_date'), $datesRequired)),
-                'startTime' => $this->timeParts(data_get($postPlatform->meta, 'event.start_time')),
-                'endTime' => $this->timeParts(data_get($postPlatform->meta, 'event.end_time')),
+                'startDate' => $this->dateParts($this->required(data_get($post->meta, 'event.start_date'), $datesRequired)),
+                'endDate' => $this->dateParts($this->required(data_get($post->meta, 'event.end_date'), $datesRequired)),
+                'startTime' => $this->timeParts(data_get($post->meta, 'event.start_time')),
+                'endTime' => $this->timeParts(data_get($post->meta, 'event.end_time')),
             ]),
         ];
     }
@@ -234,12 +228,12 @@ class GoogleBusinessPublisher
     /**
      * @return array<string, string>
      */
-    private function offer(PostPlatform $postPlatform): array
+    private function offer(Post $post): array
     {
         return array_filter([
-            'couponCode' => data_get($postPlatform->meta, 'offer.coupon_code'),
-            'redeemOnlineUrl' => data_get($postPlatform->meta, 'offer.redeem_online_url'),
-            'termsConditions' => data_get($postPlatform->meta, 'offer.terms_conditions'),
+            'couponCode' => data_get($post->meta, 'offer.coupon_code'),
+            'redeemOnlineUrl' => data_get($post->meta, 'offer.redeem_online_url'),
+            'termsConditions' => data_get($post->meta, 'offer.terms_conditions'),
         ], filled(...));
     }
 
@@ -289,7 +283,7 @@ class GoogleBusinessPublisher
             // The Account Management API caps this at 20; asking for more is
             // silently clamped and hides the real page size.
             ['pageSize' => 20],
-            'Google Business Profile accounts fetch failed',
+            'Google Business accounts fetch failed',
             fn (array $data): array => collect(data_get($data, 'accounts', []))
                 ->map(fn (array $account): string => (string) data_get($account, 'name'))
                 ->all(),
@@ -308,7 +302,7 @@ class GoogleBusinessPublisher
                 'readMask' => 'name,title,storefrontAddress,metadata',
                 'pageSize' => 100,
             ],
-            'Google Business Profile locations fetch failed',
+            'Google Business locations fetch failed',
             fn (array $data): array => collect(data_get($data, 'locations', []))
                 ->reject(fn (array $location): bool => data_get($location, 'metadata.canOperateLocalPost') === false)
                 ->map(fn (array $location): array => $this->mapLocation($accountName, $location))
@@ -389,9 +383,9 @@ class GoogleBusinessPublisher
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
-    private function get(string $token, string $url, array $query, string $message, array $context = [], string $level = 'error'): array
+    private function get(string $token, string $url, array $query, string $message, array $context = []): array
     {
-        return $this->json($this->socialHttp()->withToken($token)->get($url, $query), $message, $context, $level);
+        return $this->json($this->socialHttp()->withToken($token)->get($url, $query), $message, $context);
     }
 
     /**
@@ -419,13 +413,13 @@ class GoogleBusinessPublisher
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
-    private function json(Response $response, string $message, array $context = [], string $level = 'error'): array
+    private function json(Response $response, string $message, array $context = []): array
     {
         if ($response->successful()) {
             return $response->json() ?? [];
         }
 
-        Log::log($level, $message, [
+        Log::error($message, [
             ...$context,
             'status' => $response->status(),
             'body' => $this->redactResponseBody($response->body()),

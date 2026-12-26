@@ -6,8 +6,9 @@ namespace App\Http\Requests\Api\Channel;
 
 use App\Actions\Analytics\ResolveAnalyticsRangePreset;
 use App\Dto\Analytics\PublicationFilter;
+use App\Enums\Analytics\DateRangePreset;
+use App\Enums\Analytics\PublicationPeriod;
 use App\Models\SocialAccount;
-use App\Models\WorkspaceLabel;
 use App\Support\Analytics\ChannelMetrics;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Contracts\Validation\ValidationRule;
@@ -32,15 +33,13 @@ class ChannelInsightsRequest extends FormRequest
         $exclude = Rule::excludeIf(ResolveAnalyticsRangePreset::ignoresDates($this->input('range')));
 
         return [
-            'range' => ['sometimes', Rule::in(ResolveAnalyticsRangePreset::PRESETS)],
+            'range' => ['sometimes', Rule::enum(DateRangePreset::class)->only(DateRangePreset::app())],
             'start' => [$exclude, 'required_if:range,custom', 'date_format:Y-m-d'],
             'end' => [$exclude, 'required_if:range,custom', 'date_format:Y-m-d', 'after_or_equal:start'],
-            'period' => ['sometimes', Rule::in(['current', 'previous'])],
+            'period' => ['sometimes', Rule::enum(PublicationPeriod::class)],
             'sort' => ['sometimes', Rule::in(ChannelMetrics::sortable())],
             'labels' => ['sometimes', 'array'],
-            'labels.*' => ['bail', 'uuid', Rule::exists(WorkspaceLabel::class, 'id')
-                ->where('workspace_id', $this->user()->current_workspace_id)
-                ->withoutTrashed()],
+            'labels.*' => ['uuid'],
             'untagged' => ['sometimes', 'boolean'],
             'types' => ['sometimes', 'array'],
             'types.*' => [Rule::in(PublicationFilter::typesFor($this->channel()->platform))],

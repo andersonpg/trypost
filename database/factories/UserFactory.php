@@ -54,6 +54,7 @@ class UserFactory extends Factory
             'utm_content' => null,
             'registration_ip' => null,
             'persona' => null,
+            'previous_software' => null,
             'referral_source' => ReferralSource::Google,
             'locale' => Locale::DEFAULT,
             'timezone' => Timezone::DEFAULT,
@@ -100,6 +101,14 @@ class UserFactory extends Factory
     {
         return $this->state(fn (array $attributes) => [
             'email_verified_at' => null,
+        ]);
+    }
+
+    public function blocked(string $reason = 'Abuse'): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'blocked_at' => now(),
+            'blocked_reason' => $reason,
         ]);
     }
 

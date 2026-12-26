@@ -4,37 +4,57 @@ declare(strict_types=1);
 
 namespace App\Support\Social;
 
-use App\Models\PostPlatform;
+use App\Dto\MediaItem;
+use App\Models\Post;
 use App\Support\ThreadReplies;
+use Illuminate\Support\Collection;
 
 /**
  * Segments of a thread already live on the network, kept in
- * PostPlatform.error_context so any retry resumes instead of re-posting.
+ * posts.error_context so any retry resumes instead of re-posting.
  */
 final class ThreadProgress
 {
     public const string KEY = 'thread_progress';
 
     /**
-     * @param  list<string>  $mediaIds
+     * A poll or a visibility is part of the segment, so changing it is a new
+     * segment; a segment without them keeps the hash it always had.
+     *
+     * @param  Collection<int, MediaItem>|null  $media
+     * @param  array<string, mixed>|null  $poll
      */
-    public static function hash(string $text, array $mediaIds = []): string
+    public static function hash(string $text, ?Collection $media = null, ?array $poll = null, ?string $visibility = null): string
     {
-        return sha1((string) json_encode([$text, $mediaIds]));
+        $segment = [$text, $media?->map(fn (MediaItem $item): string => $item->id)->all() ?? []];
+
+        if (filled($poll)) {
+            $segment[] = $poll;
+        }
+
+        if (filled($visibility)) {
+            $segment[] = ['visibility' => $visibility];
+        }
+
+        return sha1((string) json_encode($segment));
     }
 
     /**
-     * The hash of the root already live. The root is the target's identity, so a
-     * resume keeps it even when the same text would now hash differently.
-     *
      * @param  array<string, mixed>|null  $context
      */
-    public static function rootHash(?array $context): ?string
+    public static function hasPublishedRoot(?array $context): bool
     {
-        $root = data_get($context, self::KEY.'.0');
-        $hash = data_get($root, 'hash');
+        $root = self::publishedSegmentAt($context, 0);
 
-        return is_string($hash) && is_string(data_get($root, 'id')) ? $hash : null;
+        return $root !== null && filled($root['hash']);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $context
+     */
+    public static function publishedCount(?array $context): int
+    {
+        return self::publishedSegments($context)->count();
     }
 
     /**
@@ -42,46 +62,79 @@ final class ThreadProgress
      *
      * @param  array<string, mixed>|null  $context
      */
-    public static function failureMessage(PostPlatform $postPlatform, string $message, ?array $context): string
+    public static function failureMessage(Post $post, string $message, ?array $context): string
     {
-        $published = count((array) data_get($context, self::KEY, []));
-        $total = 1 + (ThreadReplies::supports($postPlatform->platform) ? count(ThreadReplies::of($postPlatform->meta)) : 0);
+        $published = self::publishedCount($context);
+        $total = 1 + count(ThreadReplies::of($post->meta));
 
-        return $published > 0 && $published < $total
-            ? __('posts.errors.thread_incomplete', ['published' => $published, 'total' => $total, 'error' => $message])
-            : $message;
-    }
-
-    /**
-     * The stored segments that still match the current ones, in order. The
-     * first segment whose text changed ends the resumable part.
-     *
-     * @param  array<string, mixed>|null  $context
-     * @param  list<string>  $hashes
-     * @return list<array<string, mixed>>
-     */
-    public static function resumable(?array $context, array $hashes): array
-    {
-        $kept = [];
-
-        foreach (array_values((array) data_get($context, self::KEY, [])) as $index => $entry) {
-            if (! is_array($entry) || ($hashes[$index] ?? null) !== data_get($entry, 'hash') || ! is_string(data_get($entry, 'id'))) {
-                break;
-            }
-
-            $kept[] = $entry;
+        if ($published > 0 && $published < $total) {
+            return __('posts.errors.thread_incomplete', [
+                'published' => $published,
+                'total' => $total,
+                'error' => $message,
+            ]);
         }
 
-        return $kept;
+        return $message;
     }
 
     /**
+     * Keep the root already live, even if its text would now hash differently.
+     * Resume replies only up to the first one that changed.
+     *
+     * @param  array<string, mixed>|null  $context
+     * @param  list<string>  $replyHashes
+     * @return list<array{hash: string, id: string, ...}>
+     */
+    public static function resumable(?array $context, array $replyHashes): array
+    {
+        return self::publishedSegments($context)
+            ->takeWhile(fn (array $segment, int $position): bool => $position === 0
+                || $segment['hash'] === ($replyHashes[$position - 1] ?? null))
+            ->all();
+    }
+
+    /**
+     * The X create in flight is answered by this write, so its pending marker
+     * goes in the same one: a crash between the two could never re-post it.
+     *
      * @param  list<array<string, mixed>>  $posted
      */
-    public static function remember(PostPlatform $postPlatform, array $posted): void
+    public static function remember(Post $post, array $posted): void
     {
-        $postPlatform->forceFill([
-            'error_context' => [...($postPlatform->error_context ?? []), self::KEY => $posted],
-        ])->save();
+        $post->writeErrorContext([self::KEY => $posted], forget: [PublishCheckpoint::X_CREATE_PENDING]);
+    }
+
+    /**
+     * The persisted JSON can contain an incomplete entry. Only a continuous
+     * run of checkpoints from the root records how far the thread got.
+     *
+     * @param  array<string, mixed>|null  $context
+     * @return Collection<int, array{hash: string, id: string, ...}>
+     */
+    private static function publishedSegments(?array $context): Collection
+    {
+        $published = collect();
+
+        while (($segment = self::publishedSegmentAt($context, $published->count())) !== null) {
+            $published->push($segment);
+        }
+
+        return $published;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $context
+     * @return array{hash: string, id: string, ...}|null
+     */
+    private static function publishedSegmentAt(?array $context, int $index): ?array
+    {
+        $segment = $context[self::KEY][$index] ?? null;
+
+        if (is_string($segment['hash'] ?? null) && is_string($segment['id'] ?? null)) {
+            return $segment;
+        }
+
+        return null;
     }
 }

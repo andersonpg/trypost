@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Actions\Analytics\DispatchAccountAnalytics;
+use App\Actions\Analytics\MoveAnalyticsIdentity;
 use App\Actions\SocialAccount\ApplyChannelDefaults;
+use App\Actions\SocialAccount\RealignChannelPosts;
 use App\Casts\PostingScheduleCast;
 use App\Enums\Notification\Type;
-use App\Enums\PostPlatform\ContentType;
-use App\Enums\PostPlatform\Status as PostPlatformStatus;
+use App\Enums\SocialAccount\GatedFeature;
 use App\Enums\SocialAccount\Platform as SocialPlatform;
 use App\Enums\SocialAccount\Status;
 use App\Exceptions\SocialAccount\NetworkAlreadyConnectedException;
@@ -18,7 +19,12 @@ use App\Mail\AccountDisconnected;
 use App\Models\Scopes\SocialAccountOrderScope;
 use App\Observers\ComposerVersionObserver;
 use App\Observers\SocialAccountObserver;
+use App\Support\Analytics\YouTubeDataLifetime;
+use App\Support\ChannelPermissions;
 use App\Support\GoogleBusinessResourceName;
+use App\Support\Timezone;
+use App\Support\Wallet\WalletBilling;
+use Carbon\CarbonInterface;
 use Database\Factories\SocialAccountFactory;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Attributes\ObservedBy;
@@ -42,6 +48,9 @@ class SocialAccount extends Model
     /** @use HasFactory<SocialAccountFactory> */
     use HasFactory, HasUuids;
 
+    /** A channel in one of these needs reconnecting. */
+    public const array DISCONNECTED_STATUSES = [Status::Disconnected, Status::TokenExpired];
+
     public const int X_LONG_POST_LENGTH = 25000;
 
     /**
@@ -51,6 +60,13 @@ class SocialAccount extends Model
 
     /** The X verification types that show a badge: blue (paid), business (gold) and government (gray). */
     public const array X_VERIFIED_BADGES = ['blue', 'business', 'government'];
+
+    /**
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'timezone' => Timezone::DEFAULT,
+    ];
 
     protected $fillable = [
         'workspace_id',
@@ -97,6 +113,8 @@ class SocialAccount extends Model
             'disconnected_at' => 'datetime',
             'last_used_at' => 'datetime',
             'last_verified_at' => 'datetime',
+            'stored_data_expires_at' => 'datetime',
+            'x_analytics_enabled_at' => 'datetime',
             'scopes' => 'array',
             'meta' => 'array',
             'position' => 'integer',
@@ -130,11 +148,6 @@ class SocialAccount extends Model
         return $this->hasXLongPosts() ? self::X_LONG_POST_LENGTH : $this->platform->maxContentLength();
     }
 
-    public function contentOverflow(string $content, int $reserved = 0): int
-    {
-        return max(0, mb_strlen($content) + $reserved - $this->maxContentLength());
-    }
-
     /**
      * Persist a freshly authorized identity.
      *
@@ -162,6 +175,8 @@ class SocialAccount extends Model
                     $values,
                     $reconnect,
                 ));
+
+            YouTubeDataLifetime::connected($account);
 
             if ((! $account->wasRecentlyCreated || $reconnect?->id === $account->id)
                 && ! $account->wasChanged('status')) {
@@ -196,19 +211,24 @@ class SocialAccount extends Model
             $reconnect?->workspace_id === $workspace->id
             && $reconnect->platform->network() === $platform->network()
         ) {
-            if ((string) $reconnect->platform_user_id !== $platformUserId) {
+            if (! $reconnect->isIdentity($platform, $platformUserId, data_get($values, 'meta.ig_user_id'))) {
                 throw NetworkAlreadyConnectedException::identityMismatch($platform);
             }
 
             $previousPlatform = $reconnect->platform;
+            $previousPlatformUserId = (string) $reconnect->platform_user_id;
 
             try {
                 // The card and the targets that still have to publish through it
                 // move together or not at all.
-                DB::transaction(function () use ($reconnect, $values, $previousPlatform, $platform): void {
+                DB::transaction(function () use ($reconnect, $values, $previousPlatform, $previousPlatformUserId, $platform): void {
                     $reconnect->update($values);
 
-                    static::realignUnpublishedTargets($reconnect, $previousPlatform, $platform);
+                    RealignChannelPosts::execute($reconnect, $previousPlatform, $platform);
+
+                    if ($previousPlatform !== $platform) {
+                        app(MoveAnalyticsIdentity::class)->handle($reconnect, $previousPlatformUserId);
+                    }
                 });
             } catch (UniqueConstraintViolationException) {
                 throw new NetworkAlreadyConnectedException($platform);
@@ -234,6 +254,46 @@ class SocialAccount extends Model
     }
 
     /**
+     * Whether an identity a provider returned is this account: the same
+     * platform user id, or, across the two Instagram platforms, the same
+     * Instagram professional account id, since Instagram Login reports an
+     * app-scoped id where Facebook reports the account id.
+     */
+    public function isIdentity(SocialPlatform $platform, string $platformUserId, mixed $instagramUserId = null): bool
+    {
+        if ((string) $this->platform_user_id === $platformUserId) {
+            return true;
+        }
+
+        if ($platform === $this->platform) {
+            return false;
+        }
+
+        $identityAccountId = match ($platform) {
+            SocialPlatform::InstagramFacebook => $platformUserId,
+            SocialPlatform::Instagram => filled($instagramUserId) ? (string) $instagramUserId : null,
+            default => null,
+        };
+
+        return filled($identityAccountId) && $identityAccountId === $this->instagramAccountId();
+    }
+
+    /**
+     * The Instagram professional account id: the platform user id when
+     * connected through Facebook, `meta.ig_user_id` when connected through
+     * Instagram Login (stored on connect, and filled in for older accounts by
+     * the daily connection check).
+     */
+    private function instagramAccountId(): ?string
+    {
+        return match ($this->platform) {
+            SocialPlatform::InstagramFacebook => (string) $this->platform_user_id,
+            SocialPlatform::Instagram => transform(data_get($this->meta, 'ig_user_id'), fn (mixed $id): string => (string) $id),
+            default => null,
+        };
+    }
+
+    /**
      * A new channel starts in its connector's time zone (the workspace owner's
      * when connected by webhook, UTC as a last resort) with a three-a-week goal
      * and the network's recommended slots, so it has a usable schedule even if
@@ -244,45 +304,9 @@ class SocialAccount extends Model
         ApplyChannelDefaults::execute($account, auth()->user()?->timezone ?? $workspace->owner?->timezone);
     }
 
-    /**
-     * Reconnecting through the other variant of a network (Instagram directly
-     * after Facebook, a LinkedIn profile after its page) moves the card to the
-     * new platform. Post targets carry their own `platform` snapshot and that
-     * snapshot is what picks the publisher, the queue and the scopes checked
-     * before publishing, so a stale one fails the post on permissions it never
-     * needed.
-     *
-     * Only targets that still have a publish ahead of them move. Published rows
-     * record what really went out under a platform_post_id from that flavor of
-     * the API; failed ones are terminal; a publishing one has a job mid-flight
-     * that already read the snapshot it is working from.
-     */
-    private static function realignUnpublishedTargets(self $account, SocialPlatform $from, SocialPlatform $to): void
+    public function posts(): HasMany
     {
-        if ($from === $to) {
-            return;
-        }
-
-        $awaitingPublish = [PostPlatformStatus::Pending, PostPlatformStatus::Retrying];
-
-        $supported = array_values(array_map(
-            fn (ContentType $contentType): string => $contentType->value,
-            ContentType::forPlatform($to),
-        ));
-
-        $account->postPlatforms()
-            ->whereIn('status', $awaitingPublish)
-            ->whereNotIn('content_type', $supported)
-            ->update(['content_type' => ContentType::defaultFor($to)->value]);
-
-        $account->postPlatforms()
-            ->whereIn('status', $awaitingPublish)
-            ->update(['platform' => $to->value]);
-    }
-
-    public function postPlatforms(): HasMany
-    {
-        return $this->hasMany(PostPlatform::class);
+        return $this->hasMany(Post::class);
     }
 
     public function analyticsSyncStates(): HasMany
@@ -315,6 +339,17 @@ class SocialAccount extends Model
     {
         return $this->is_token_expired
             || ($this->platform->extendsAccessTokenOnRefresh() && $this->is_token_expiring_soon);
+    }
+
+    /**
+     * The stored zone read as its canonical identifier, so an alias the tz
+     * database renamed after it was saved never reaches Carbon.
+     */
+    protected function timezone(): Attribute
+    {
+        return Attribute::make(
+            get: fn (string $value): string => Timezone::usable($value),
+        );
     }
 
     protected function avatarUrl(): Attribute
@@ -371,7 +406,7 @@ class SocialAccount extends Model
     }
 
     /**
-     * The channel identity a new PostPlatform keeps, so the post still shows
+     * The channel identity a new post keeps, so the post still shows
      * who it went to after the account is renamed or disconnected.
      *
      * @return array{platform_name: string, platform_username: ?string, platform_avatar: ?string}
@@ -386,12 +421,19 @@ class SocialAccount extends Model
     }
 
     /**
-     * Base URL of the Mastodon instance this account lives on, without a
-     * trailing slash.
+     * The Bluesky server (PDS) this account signed in through.
      */
-    public function mastodonInstance(): string
+    protected function blueskyService(): Attribute
     {
-        return rtrim((string) data_get($this->meta, 'instance', config('trypost.platforms.mastodon.default_instance')), '/');
+        return Attribute::get(fn (): string => data_get($this->meta, 'service') ?? config('trypost.platforms.bluesky.default_service'));
+    }
+
+    /**
+     * The Mastodon instance this account lives on.
+     */
+    protected function mastodonInstance(): Attribute
+    {
+        return Attribute::get(fn (): string => data_get($this->meta, 'instance') ?? config('trypost.platforms.mastodon.default_instance'));
     }
 
     /**
@@ -400,32 +442,11 @@ class SocialAccount extends Model
      */
     public function canReadMastodonStatuses(): bool
     {
-        return count(array_intersect(['read', 'read:statuses'], $this->scopes ?? [])) > 0;
-    }
-
-    /**
-     * The first requirement the stored grant does not meet, each requirement
-     * being a scope or a list of alternative scopes. An account with no stored
-     * grant (a network without scopes, or a row stored before grants were
-     * recorded) is not known to lack any.
-     *
-     * @param  string|list<string>  ...$requirements
-     */
-    public function missingScope(string|array ...$requirements): ?string
-    {
-        if (blank($this->scopes)) {
-            return null;
+        if ($this->platform !== SocialPlatform::Mastodon || blank($this->scopes)) {
+            return false;
         }
 
-        foreach ($requirements as $requirement) {
-            $alternatives = (array) $requirement;
-
-            if (array_intersect($alternatives, $this->scopes) === []) {
-                return $alternatives[0];
-            }
-        }
-
-        return null;
+        return ChannelPermissions::permits($this, GatedFeature::PrivatePostRead);
     }
 
     /**
@@ -543,7 +564,7 @@ class SocialAccount extends Model
 
     public function isDisconnected(): bool
     {
-        return $this->status === Status::Disconnected || $this->status === Status::TokenExpired;
+        return collect(self::DISCONNECTED_STATUSES)->contains($this->status);
     }
 
     public function scopeConnected(Builder $query): Builder
@@ -551,8 +572,83 @@ class SocialAccount extends Model
         return $query->where('status', Status::Connected);
     }
 
+    public function scopeYouTubeDataExpiredAt(Builder $query, CarbonInterface $moment): Builder
+    {
+        return $query->where('platform', SocialPlatform::YouTube)->where('stored_data_expires_at', '<=', $moment);
+    }
+
+    public function scopeDisconnected(Builder $query): Builder
+    {
+        return $query->whereIn('social_accounts.status', self::DISCONNECTED_STATUSES);
+    }
+
+    public function scopeCountChannelsBy(Builder $query, string ...$columns): Builder
+    {
+        return $query->select($columns)->selectRaw('count(*) as total')->groupBy($columns);
+    }
+
+    public function scopeWithFirstConnectedAt(Builder $query): Builder
+    {
+        return $query->selectRaw('min(social_accounts.created_at) as first_connected_at');
+    }
+
     public function scopeIncludedInAnalytics(Builder $query): Builder
     {
         return $query->whereIn('platform', SocialPlatform::analyticsValues());
+    }
+
+    /**
+     * YouTube's API policy lets a token be used only for an active user.
+     */
+    public function isUsableByItsAccount(): bool
+    {
+        if ($this->platform !== SocialPlatform::YouTube) {
+            return true;
+        }
+
+        return $this->workspace->account->hasAppAccess();
+    }
+
+    public function scopeCollectingAnalytics(Builder $query): Builder
+    {
+        return $query->connected()->analyticsEnabled();
+    }
+
+    public function billsXReads(): bool
+    {
+        if ($this->platform !== SocialPlatform::X) {
+            return false;
+        }
+
+        return WalletBilling::isEnabled();
+    }
+
+    public function isAnalyticsEnabled(): bool
+    {
+        if (! $this->billsXReads()) {
+            return true;
+        }
+
+        return filled($this->x_analytics_enabled_at);
+    }
+
+    public function firstAnalyticsReadSince(): ?CarbonInterface
+    {
+        if (! $this->billsXReads()) {
+            return null;
+        }
+
+        return $this->x_analytics_enabled_at;
+    }
+
+    public function scopeAnalyticsEnabled(Builder $query): Builder
+    {
+        if (! WalletBilling::isEnabled()) {
+            return $query;
+        }
+
+        return $query->where(fn (Builder $allowed): Builder => $allowed
+            ->where('platform', '!=', SocialPlatform::X)
+            ->orWhereNotNull('x_analytics_enabled_at'));
     }
 }

@@ -70,7 +70,7 @@ class TikTokPublishException extends SocialPublishException
             'invalid_param' => ['Invalid request parameters.', ErrorCategory::MediaFormat],
             'internal_error' => ['TikTok server error. Please try again later.', ErrorCategory::ServerError],
             'reached_active_user_cap' => ['Daily active user quota reached.', ErrorCategory::RateLimit],
-            'spam_risk_too_many_posts' => ['Daily posting limit reached. Try again tomorrow.', ErrorCategory::RateLimit],
+            'spam_risk_too_many_posts' => ['Daily posting limit reached. Try again tomorrow.', ErrorCategory::DailyLimit],
             'spam_risk_too_many_pending_share' => ['Daily upload limit reached. Try again tomorrow.', ErrorCategory::RateLimit],
             'spam_risk_user_banned_from_posting' => ['Account is banned from posting.', ErrorCategory::ContentPolicy],
             'invalid_publish_id', 'token_not_authorized_for_specified_publish_id' => ['TikTok no longer recognizes this upload.', ErrorCategory::Unknown],
@@ -89,6 +89,21 @@ class TikTokPublishException extends SocialPublishException
         ))->withNetworkReset($response)->asNetworkRejectionIf(in_array($errorCode, self::USER_REJECTION_CODES, true));
     }
 
+    /**
+     * TikTok kept refusing the status of a publish it had accepted. It has
+     * published such posts anyway, so the user checks the profile before
+     * sending the post again.
+     */
+    public static function unconfirmed(self $refusal): static
+    {
+        return new static(
+            userMessage: 'TikTok did not confirm this post. Check your TikTok profile before publishing it again.',
+            category: ErrorCategory::Unknown,
+            platformErrorCode: $refusal->platformErrorCode,
+            rawResponse: $refusal->rawResponse,
+        );
+    }
+
     public static function fromFailReason(string $failReason, ?string $rawResponse = null): static
     {
         [$message, $category] = match ($failReason) {
@@ -100,7 +115,7 @@ class TikTokPublishException extends SocialPublishException
             'photo_pull_failed' => ['Failed to download photo from URL.', ErrorCategory::ServerError],
             'publish_cancelled' => ['Publishing was cancelled.', ErrorCategory::ContentPolicy],
             'auth_removed' => ['App access was revoked during processing.', ErrorCategory::Permission],
-            'spam_risk_too_many_posts' => ['Daily posting limit reached. Try again tomorrow.', ErrorCategory::RateLimit],
+            'spam_risk_too_many_posts' => ['Daily posting limit reached. Try again tomorrow.', ErrorCategory::DailyLimit],
             'spam_risk_user_banned_from_posting' => ['Account is banned from posting.', ErrorCategory::ContentPolicy],
             'spam_risk_text' => ['TikTok detected spam in the description.', ErrorCategory::ContentPolicy],
             'spam_risk' => ['Publishing request flagged as high-risk.', ErrorCategory::ContentPolicy],

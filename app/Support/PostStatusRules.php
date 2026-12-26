@@ -30,7 +30,6 @@ class PostStatusRules
      */
     private const EDIT_BLOCKED_STATUSES = [
         PostStatus::Published,
-        PostStatus::PartiallyPublished,
         PostStatus::Failed,
         PostStatus::Publishing,
     ];
@@ -43,18 +42,30 @@ class PostStatusRules
     private const DELETE_BLOCKED_STATUSES = [
         PostStatus::Publishing,
         PostStatus::Published,
-        PostStatus::PartiallyPublished,
         PostStatus::Failed,
     ];
 
     public static function blocksEditing(Post $post): bool
     {
+        if ($post->isFailedForDailyLimit()) {
+            return false;
+        }
+
         return in_array($post->status, self::EDIT_BLOCKED_STATUSES, true);
     }
 
+    /**
+     * A published post the network deleted, or a post the daily posting limit
+     * kept from the network, has nothing left to protect, so it may be removed.
+     */
     public static function blocksDeletion(Post $post): bool
     {
-        return in_array($post->status, self::DELETE_BLOCKED_STATUSES, true);
+        if ($post->isFailedForDailyLimit()) {
+            return false;
+        }
+
+        return in_array($post->status, self::DELETE_BLOCKED_STATUSES, true)
+            && ! $post->isDeletedOnNetwork();
     }
 
     public static function editBlockedMessage(): string
@@ -119,15 +130,15 @@ class PostStatusRules
 
     /**
      * Guards publishing a post's stored state without resubmitting its platforms
-     * (MCP publish, the "publish now" queue card action).
+     * (MCP publish, the "publish now" queue card action, approving).
      */
     public static function assertStoredPostPublishable(Post $post): void
     {
-        if (! $post->postPlatforms()->enabled()->exists()) {
-            throw ValidationException::withMessages(['platforms' => __('validation.required', ['attribute' => 'platforms'])]);
+        if (! $post->hasChannel()) {
+            throw ValidationException::withMessages(['social_account_id' => __('posts.errors.choose_channel')]);
         }
 
-        PostPlatformMetaRules::assertStoredPostPublishable($post);
+        PostPlatformMetaRules::assertStoredMetaPublishable($post);
         ContentTypeCompatibleWithMedia::assertStoredPostCompatible($post);
     }
 }

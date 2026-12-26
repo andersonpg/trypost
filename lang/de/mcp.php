@@ -5,18 +5,14 @@ declare(strict_types=1);
 return [
     'title' => 'MCP',
     'subtitle' => 'Verbinde KI-Assistenten mit deinem Workspace.',
-    'copy_step' => 'Kopiere deine TryPost-Server-URL',
-    'open_step' => 'Öffne deinen KI-Assistenten',
-    'copy' => 'URL kopieren',
-    'connect' => ':client verbinden',
-    'step_add' => 'Füge Name, URL oder Config unten in deine App ein. Die Anmeldung öffnet sich beim ersten Verbinden im Browser.',
+    'copy' => 'Kopieren',
     'name_label' => 'Name',
     'url_label' => 'Server-URL',
     'config_label' => 'Config',
-    'connected_title' => 'Verbundene Apps',
+    'connect_app' => 'App verbinden',
     'connected_description' => 'Assistenten, mit denen du dich angemeldet hast. Trenne Verbindungen, die du nicht mehr brauchst.',
     'connected_empty_title' => 'Keine verbundenen Apps',
-    'connected_empty' => 'Nutze Claude, ChatGPT oder einen anderen Client oben.',
+    'connected_empty' => 'Verbinde Claude, ChatGPT oder eine andere App, um sie hier zu sehen.',
     'disconnect' => 'Trennen',
     'disconnect_title' => 'App trennen',
     'disconnect_confirm' => 'Dadurch wird die App von TryPost abgemeldet. Sie muss sich neu verbinden, bevor sie MCP wieder nutzen kann.',
@@ -24,9 +20,6 @@ return [
     'copied' => 'Kopiert',
     'last_used' => 'Zuletzt verwendet',
     'never' => 'Nie',
-    'documentation_title' => 'Dokumentation',
-    'documentation_description' => 'Einrichtungsguides pro Client, verfügbare Tools und Fehlerhilfe.',
-    'view_docs' => 'Dokumentation ansehen',
     'connector_name' => 'TryPost',
 
     'authorize' => [
@@ -52,19 +45,16 @@ return [
         'error_code' => 'Fehler: :error',
     ],
 
-    'other_clients_title' => 'Andere Apps',
-    'other_clients_description' => 'Cursor, VS Code, Claude Code und alles andere, das MCP spricht.',
-
-    'clients' => [
-        'claude' => 'Öffne Settings → Connectors, füge einen benutzerdefinierten Connector hinzu und füge die URL oben ein.',
-        'chatgpt' => 'Öffne Settings → Apps & Connectors, erstelle einen benutzerdefinierten Connector und füge die URL oben ein.',
-        'cursor' => 'Füge TryPost in Cursor als Remote-MCP-Server hinzu.',
-        'cursor_name' => 'Cursor',
-        'vscode' => 'Füge die Konfiguration unten in die MCP-Einstellungen von VS Code ein.',
-        'vscode_name' => 'VS Code',
-        'claude_code' => 'Füge die Konfiguration unten in die MCP-Einstellungen von Claude Code ein.',
-        'claude_code_name' => 'Claude Code',
-        'other' => 'Funktioniert mit jedem Client, der eine mcpServers-Config liest.',
-        'other_name' => 'Andere',
+    'dialog' => [
+        'title' => 'Verbinde TryPost mit :client',
+        'description' => 'Dauert etwa eine Minute. Diese Seite aktualisiert sich, sobald du verbunden bist.',
+        'open' => ':client öffnen',
+        'steps' => [
+            'open' => 'Öffne TryPost in :client und klicke auf „Verbinden“',
+            'login' => 'Melde dich bei TryPost an und wähle den Workspace',
+            'add_chatgpt' => 'Aktiviere den Developer mode in ChatGPT, erstell einen Connector und füge diese Werte ein. ChatGPT muss deine TryPost-Adresse über öffentliches HTTPS erreichen können.',
+            'add_claude' => 'Füge in Claude einen eigenen Connector hinzu und trag diese Werte ein. Claude muss deine TryPost-Adresse über öffentliches HTTPS erreichen können.',
+        ],
+        'waiting' => 'Warte auf die Verbindung deiner KI…',
     ],
 ];

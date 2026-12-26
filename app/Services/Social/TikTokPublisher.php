@@ -11,18 +11,25 @@ use App\Enums\TikTok\PublishStatus;
 use App\Exceptions\PlatformUnavailableException;
 use App\Exceptions\Social\ErrorCategory;
 use App\Exceptions\Social\TikTokPublishException;
-use App\Models\PostPlatform;
+use App\Exceptions\TokenExpiredException;
+use App\Models\Post;
 use App\Models\SocialAccount;
 use App\Services\Media\MediaOptimizer;
 use App\Services\Social\Concerns\HasSocialHttpClient;
 use App\Support\PostPlatformMetaRules;
+use App\Support\Social\MediaDownload;
 use App\Support\Social\PublishCheckpoint;
+use App\Support\Social\PublishContentValidator;
 use App\Support\Social\TikTokPhotoDerivativeCleaner;
+use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
-use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -30,9 +37,31 @@ class TikTokPublisher
 {
     use HasSocialHttpClient;
 
-    private const int STATUS_RETRY_DELAY_SECONDS = 30;
+    /**
+     * When the status is checked, in seconds after TikTok accepted the
+     * publish: the first checks come early, then one a minute until the
+     * window closes. TikTok may not know a publish_id it has just returned
+     * yet, so the first check waits a few seconds.
+     */
+    private const array STATUS_CHECKS_SECONDS = [5, 30, 60];
 
-    private const int STATUS_MAX_RETRIES = 120;
+    private const int STATUS_CHECK_INTERVAL_SECONDS = 60;
+
+    private const int STATUS_WINDOW_SECONDS = 3600;
+
+    /**
+     * The status checks after the first, which runs in the publish itself:
+     * the two other early checks, then one a minute until the window closes.
+     */
+    private const int STATUS_MAX_RETRIES = 2 + (self::STATUS_WINDOW_SECONDS - self::STATUS_CHECKS_SECONDS[2]) / self::STATUS_CHECK_INTERVAL_SECONDS;
+
+    /**
+     * How long a status fetch TikTok refuses still counts as TikTok not knowing
+     * the publish yet. It refused publish_ids it published in the same second
+     * (October 2026), so a refusal fails the post only after this, and never
+     * sends it again.
+     */
+    private const int STATUS_UNCONFIRMED_SECONDS = 300;
 
     private string $baseUrl;
 
@@ -43,13 +72,13 @@ class TikTokPublisher
         $this->baseUrl = config('trypost.platforms.tiktok.api');
     }
 
-    public function publish(PostPlatform $postPlatform): array
+    public function publish(Post $post): array
     {
-        $this->validateContentLength($postPlatform);
+        PublishContentValidator::validate($post);
 
-        $content = $postPlatform->post->content ? app(ContentSanitizer::class)->sanitize($postPlatform->post->content, $postPlatform->platform) : null;
+        $content = app(ContentSanitizer::class)->forPost($post);
 
-        $account = $postPlatform->socialAccount;
+        $account = $post->socialAccount;
 
         if ($account->needsProactiveTokenRefresh()) {
             app(ConnectionVerifier::class)->refreshToken($account);
@@ -57,17 +86,18 @@ class TikTokPublisher
 
         $this->accessToken = $account->access_token;
 
-        $pendingPublishId = PublishCheckpoint::tiktokPublishId($postPlatform->error_context);
+        $pendingPublishId = PublishCheckpoint::tiktokPublishId($post->error_context);
 
         if ($pendingPublishId !== null) {
             return $this->completePublishWithCleanup(
-                $postPlatform,
+                $post,
                 $pendingPublishId,
-                PublishCheckpoint::tiktokDerivativePaths($postPlatform->error_context),
+                PublishCheckpoint::tiktokDerivativePaths($post->error_context),
+                PublishCheckpoint::tiktokInitAt($post->error_context) ?? $this->rememberPublishId($post, $pendingPublishId),
             );
         }
 
-        $media = $postPlatform->post->mediaItems;
+        $media = $post->mediaItems;
 
         if ($media->isEmpty()) {
             throw new TikTokPublishException(
@@ -81,11 +111,11 @@ class TikTokPublisher
         $isImage = $firstMedia->isImage();
 
         if ($isVideo) {
-            return $this->publishVideo($postPlatform, $firstMedia, $content);
+            return $this->publishVideo($post, $firstMedia, $content);
         }
 
         if ($isImage) {
-            return $this->publishPhotos($postPlatform, $media, $content);
+            return $this->publishPhotos($post, $media, $content);
         }
 
         throw new TikTokPublishException(
@@ -94,20 +124,48 @@ class TikTokPublisher
         );
     }
 
+    /**
+     * The public video id TikTok reports for a published post's `publish_id`.
+     * TikTok sends it only once the post clears moderation, which can take hours.
+     */
+    public function publicVideoId(Post $post): ?string
+    {
+        $account = $post->socialAccount;
+
+        if (blank($account) || blank($post->platform_post_id)) {
+            return null;
+        }
+
+        try {
+            if ($account->needsProactiveTokenRefresh()) {
+                app(ConnectionVerifier::class)->refreshToken($account);
+            }
+        } catch (TokenExpiredException|PlatformUnavailableException) {
+            return null;
+        }
+
+        $this->accessToken = $account->access_token;
+
+        try {
+            $response = $this->getHttpClient()
+                ->post("{$this->baseUrl}/post/publish/status/fetch/", [
+                    'publish_id' => $post->platform_post_id,
+                ]);
+        } catch (ConnectionException) {
+            return null;
+        }
+
+        return $response->successful() ? $this->videoIdFrom((array) $response->json('data', [])) : null;
+    }
+
     private function getHttpClient(): PendingRequest
     {
         return $this->socialHttp()->asJson()->withToken($this->accessToken);
     }
 
-    /**
-     * Resolve the user-selected privacy_level from meta. TikTok UX Guideline
-     * Point 2b forbids any default — the user must pick explicitly. The
-     * FormRequest enforces the same rules upstream; this is the safety net for
-     * queue/job paths that bypass the request layer.
-     */
-    private function resolveRequiredPrivacyLevel(PostPlatform $postPlatform): PrivacyLevel
+    private function resolveRequiredPrivacyLevel(Post $post): PrivacyLevel
     {
-        $violation = PostPlatformMetaRules::requiredMetaViolation(Platform::TikTok, $postPlatform->meta);
+        $violation = PostPlatformMetaRules::requiredMetaViolation(Platform::TikTok, $post->meta);
 
         if ($violation !== null) {
             throw new TikTokPublishException(
@@ -116,7 +174,7 @@ class TikTokPublisher
             );
         }
 
-        return PrivacyLevel::from((string) data_get($postPlatform->meta, 'privacy_level'));
+        return PrivacyLevel::from((string) data_get($post->meta, 'privacy_level'));
     }
 
     /**
@@ -126,13 +184,13 @@ class TikTokPublisher
      *
      * @return array<string, mixed>
      */
-    private function buildVideoPostInfo(PostPlatform $postPlatform, ?string $content, ?int $coverOffsetMs = null): array
+    private function buildVideoPostInfo(Post $post, ?string $content, ?int $coverOffsetMs = null): array
     {
-        $meta = $postPlatform->meta ?? [];
+        $meta = $post->meta ?? [];
 
         $postInfo = [
             'title' => $content ?? '',
-            'privacy_level' => $this->resolveRequiredPrivacyLevel($postPlatform)->value,
+            'privacy_level' => $this->resolveRequiredPrivacyLevel($post)->value,
             'disable_duet' => ! data_get($meta, 'allow_duet', false),
             'disable_comment' => ! data_get($meta, 'allow_comments', false),
             'disable_stitch' => ! data_get($meta, 'allow_stitch', false),
@@ -165,13 +223,13 @@ class TikTokPublisher
      *
      * @return array<string, mixed>
      */
-    private function buildPhotoPostInfo(PostPlatform $postPlatform, ?string $content): array
+    private function buildPhotoPostInfo(Post $post, ?string $content): array
     {
-        $meta = $postPlatform->meta ?? [];
+        $meta = $post->meta ?? [];
 
         $postInfo = [
             'description' => $content ?? '',
-            'privacy_level' => $this->resolveRequiredPrivacyLevel($postPlatform)->value,
+            'privacy_level' => $this->resolveRequiredPrivacyLevel($post)->value,
             'disable_comment' => ! data_get($meta, 'allow_comments', false),
         ];
 
@@ -186,11 +244,11 @@ class TikTokPublisher
         return $postInfo;
     }
 
-    private function publishVideo(PostPlatform $postPlatform, $media, ?string $content): array
+    private function publishVideo(Post $post, $media, ?string $content): array
     {
         $response = $this->getHttpClient()
             ->post("{$this->baseUrl}/post/publish/video/init/", [
-                'post_info' => $this->buildVideoPostInfo($postPlatform, $content, $media->coverOffsetMs()),
+                'post_info' => $this->buildVideoPostInfo($post, $content, $media->coverOffsetMs()),
                 'source_info' => [
                     'source' => 'PULL_FROM_URL',
                     'video_url' => $media->url,
@@ -209,12 +267,14 @@ class TikTokPublisher
 
         $publishId = $this->requirePublishId(data_get($data, 'data.publish_id'));
 
-        $this->rememberPublishId($postPlatform, $publishId);
+        $initAt = $this->rememberPublishId($post, $publishId);
 
-        return $this->completePublish($postPlatform, $publishId);
+        $this->waitForFirstStatusCheck();
+
+        return $this->completePublish($post, $publishId, $initAt);
     }
 
-    private function publishPhotos(PostPlatform $postPlatform, $mediaCollection, ?string $content): array
+    private function publishPhotos(Post $post, $mediaCollection, ?string $content): array
     {
         $images = $mediaCollection->filter(fn ($m) => $m->isImage())->values();
 
@@ -239,10 +299,10 @@ class TikTokPublisher
                 }
             }
 
-            $postInfo = $this->buildPhotoPostInfo($postPlatform, $content);
+            $postInfo = $this->buildPhotoPostInfo($post, $content);
 
             // Auto add music is only for photos.
-            $meta = $postPlatform->meta ?? [];
+            $meta = $post->meta ?? [];
             if (data_get($meta, 'auto_add_music', false)) {
                 $postInfo['auto_add_music'] = true;
             }
@@ -269,14 +329,16 @@ class TikTokPublisher
 
             $publishId = $this->requirePublishId(data_get($response->json(), 'data.publish_id'));
 
-            $this->rememberPublishId($postPlatform, $publishId, $derivatives);
+            $initAt = $this->rememberPublishId($post, $publishId, $derivatives);
         } catch (Throwable $e) {
             app(TikTokPhotoDerivativeCleaner::class)->cleanupPaths($derivatives);
 
             throw $e;
         }
 
-        return $this->completePublishWithCleanup($postPlatform, $publishId, $derivatives);
+        $this->waitForFirstStatusCheck();
+
+        return $this->completePublishWithCleanup($post, $publishId, $derivatives, $initAt);
     }
 
     /**
@@ -312,21 +374,19 @@ class TikTokPublisher
      */
     private function renderCompliantPhoto(MediaItem $image): array
     {
-        $tempInput = tempnam(sys_get_temp_dir(), 'tiktok_photo_');
+        $tempInput = MediaDownload::toTempFile($image->url, 'tiktok_photo_', MediaDownload::SMALL_FILE_TIMEOUT_SECONDS);
+
+        if (blank($tempInput)) {
+            throw new TikTokPublishException(
+                userMessage: __('posts.errors.media_unavailable', ['platform' => Platform::TikTok->label()]),
+                category: ErrorCategory::ServerError,
+            );
+        }
 
         try {
-            $download = Http::sink($tempInput)->timeout(120)->get($image->url);
-
-            if ($download->failed()) {
-                throw new TikTokPublishException(
-                    userMessage: 'Failed to download image for TikTok resizing',
-                    category: ErrorCategory::ServerError,
-                );
-            }
-
             return $this->hostResizedPhoto($tempInput);
         } finally {
-            @unlink($tempInput);
+            File::delete($tempInput);
         }
     }
 
@@ -346,7 +406,7 @@ class TikTokPublisher
                 $path = TikTokPhotoDerivativeCleaner::DIRECTORY.'/'.Str::uuid()->toString().'.jpg';
                 Storage::put($path, file_get_contents($optimized));
             } finally {
-                @unlink($optimized);
+                File::delete($optimized);
             }
 
             return [Storage::url($path), $path];
@@ -362,7 +422,15 @@ class TikTokPublisher
         }
     }
 
-    private function waitForPublishStatus(string $publishId): array
+    /**
+     * A refused status fetch is not a failed publish: TikTok has refused
+     * publish_ids it went on to publish. It is checked again until
+     * STATUS_UNCONFIRMED_SECONDS, then fails without sending the post again.
+     * Only a refusal the user must fix (permissions, an account barred from
+     * posting) fails at once. A rejected post comes back as a FAILED status
+     * with its fail_reason.
+     */
+    private function waitForPublishStatus(string $publishId, CarbonInterface $initAt): array
     {
         $response = $this->getHttpClient()
             ->post("{$this->baseUrl}/post/publish/status/fetch/", [
@@ -370,11 +438,21 @@ class TikTokPublisher
             ]);
 
         if ($response->failed()) {
-            if ($response->status() !== 429 && ! $response->serverError()) {
-                $this->handleApiError($response);
+            if ($response->status() === 429 || $response->serverError()) {
+                throw $this->pendingPublishException($publishId, $initAt, $response->status());
             }
 
-            throw $this->pendingPublishException($publishId, $response->status());
+            $refusal = TikTokPublishException::fromApiResponse($response);
+
+            if (in_array($refusal->category, [ErrorCategory::Permission, ErrorCategory::ContentPolicy], true)) {
+                throw $refusal;
+            }
+
+            if ($this->secondsSince($initAt) < self::STATUS_UNCONFIRMED_SECONDS) {
+                throw $this->pendingPublishException($publishId, $initAt, $response->status());
+            }
+
+            throw TikTokPublishException::unconfirmed($refusal);
         }
 
         $data = $response->json();
@@ -389,6 +467,7 @@ class TikTokPublisher
             ),
             default => throw $this->pendingPublishException(
                 $publishId,
+                $initAt,
                 status: $statusValue !== '' ? $statusValue : null,
             ),
         };
@@ -410,27 +489,39 @@ class TikTokPublisher
 
     /**
      * Persist the publish_id before status polling so a crash after /init/
-     * can resume without creating a second publish.
+     * can resume without creating a second publish, with the moment the status
+     * checks are timed from. A resume whose checkpoint has no such moment
+     * (written before it existed, or reset by a retry) starts it there.
      *
      * @param  list<string>  $derivatives
      */
-    private function rememberPublishId(PostPlatform $postPlatform, string $publishId, array $derivatives = []): void
+    private function rememberPublishId(Post $post, string $publishId, array $derivatives = []): CarbonImmutable
     {
+        $initAt = CarbonImmutable::now();
+
         $context = [
-            ...($postPlatform->error_context ?? []),
+            ...($post->error_context ?? []),
             PublishCheckpoint::TIKTOK_PUBLISH_ID => $publishId,
+            PublishCheckpoint::TIKTOK_INIT_AT => $initAt->toIso8601String(),
         ];
 
         if ($derivatives !== []) {
             $context[PublishCheckpoint::TIKTOK_DERIVATIVE_PATHS] = $derivatives;
         }
 
-        $postPlatform->update([
+        $post->writePublication([
             'error_context' => $context,
         ]);
+
+        return $initAt;
     }
 
-    private function pendingPublishException(string $publishId, ?int $httpStatus = null, ?string $status = null): PlatformUnavailableException
+    private function waitForFirstStatusCheck(): void
+    {
+        Sleep::for(self::STATUS_CHECKS_SECONDS[0])->seconds();
+    }
+
+    private function pendingPublishException(string $publishId, CarbonInterface $initAt, ?int $httpStatus = null, ?string $status = null): PlatformUnavailableException
     {
         $context = [PublishCheckpoint::TIKTOK_PUBLISH_ID => $publishId];
 
@@ -442,9 +533,24 @@ class TikTokPublisher
             message: "TikTok is still processing publish_id {$publishId}",
             httpStatus: $httpStatus,
             context: $context,
-            retryDelaySeconds: self::STATUS_RETRY_DELAY_SECONDS,
+            retryDelaySeconds: $this->secondsUntilNextStatusCheck($initAt),
             maxRetries: self::STATUS_MAX_RETRIES,
         );
+    }
+
+    private function secondsUntilNextStatusCheck(CarbonInterface $initAt): int
+    {
+        $elapsed = $this->secondsSince($initAt);
+
+        $next = collect(self::STATUS_CHECKS_SECONDS)->first(fn (int $seconds): bool => $seconds > $elapsed)
+            ?? (intdiv($elapsed, self::STATUS_CHECK_INTERVAL_SECONDS) + 1) * self::STATUS_CHECK_INTERVAL_SECONDS;
+
+        return max(1, $next - $elapsed);
+    }
+
+    private function secondsSince(CarbonInterface $moment): int
+    {
+        return max(0, (int) $moment->diffInSeconds(now()));
     }
 
     /**
@@ -456,12 +562,12 @@ class TikTokPublisher
      * @param  array<array-key, mixed>  $derivatives
      * @return array<string, mixed>
      */
-    private function completePublishWithCleanup(PostPlatform $postPlatform, string $publishId, array $derivatives): array
+    private function completePublishWithCleanup(Post $post, string $publishId, array $derivatives, CarbonInterface $initAt): array
     {
         $retainDerivatives = true;
 
         try {
-            $result = $this->completePublish($postPlatform, $publishId);
+            $result = $this->completePublish($post, $publishId, $initAt);
             $retainDerivatives = false;
 
             return $result;
@@ -480,22 +586,28 @@ class TikTokPublisher
         }
     }
 
-    private function completePublish(PostPlatform $postPlatform, string $publishId): array
+    private function completePublish(Post $post, string $publishId, CarbonInterface $initAt): array
     {
-        $statusData = $this->waitForPublishStatus($publishId);
-        $postId = (string) data_get($statusData, 'publicaly_available_post_id.0');
-
-        if (blank($postId)) {
-            $postId = app(TikTokAnalytics::class)->findVideoIdByCaption($postPlatform);
-        }
+        $statusData = $this->waitForPublishStatus($publishId, $initAt);
+        $postId = $this->videoIdFrom($statusData);
 
         return [
             'id' => $postId ?? $publishId,
-            'url' => $this->buildTikTokUrl($postPlatform->socialAccount, $postId),
+            'url' => self::postUrl($post->socialAccount, $postId),
         ];
     }
 
-    private function buildTikTokUrl(SocialAccount $account, ?string $postId = null): ?string
+    /**
+     * @param  array<string, mixed>  $statusData
+     */
+    private function videoIdFrom(array $statusData): ?string
+    {
+        $videoId = (string) data_get($statusData, 'publicaly_available_post_id.0');
+
+        return ctype_digit($videoId) ? $videoId : null;
+    }
+
+    public static function postUrl(SocialAccount $account, ?string $postId = null): ?string
     {
         $username = $account->username;
 

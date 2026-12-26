@@ -17,17 +17,25 @@ use App\Mcp\Concerns\DescribesPostMedia;
 use App\Models\Post;
 use App\Models\SocialAccount;
 use App\Models\Workspace;
+use App\Support\PostCompositionValidator;
 use App\Support\PostPlatformMetaRules;
 use App\Support\PostStatusRules;
 use App\Support\Requests\Post\PostRequestRules;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Support\Arr;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
+use Laravel\Mcp\Server\Tools\Annotations\IsOpenWorld;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Description('Create one post for one social account in the current workspace: a draft, a post scheduled at a custom time, a post queued in the channel\'s next free slot (queue: next) or first slot (queue: top), a queue post in one specific free slot (queue_slot, an instant from list-free-slots-tool), or a post published now. When the acting member needs approval in this workspace, a scheduled, queued or publish-now post is stored with status pending_approval instead and waits for approve-post-tool. Use create-posts-tool to create a batch. Use list-content-types-tool to discover valid content_types. To publish a thread on X, Bluesky or Mastodon, put the follow-up posts in meta.thread_replies: up to 24 replies published under the post, each {text, media} with up to 4 media items given by url, id or upload_token, e.g. [{"text": "2/ ..."}, {"text": "3/ ...", "media": [{"url": "https://..."}]}]. Each reply must fit the text limit of the account and follows the media rules of a post on that network. Before a post can be scheduled or published it needs: TikTok meta.privacy_level (get-tiktok-creator-info-tool), Pinterest meta.board_id (list-pinterest-boards-tool), Discord meta.channel_id (list-discord-channels-tool), Google Business events and offers meta.event (title and dates), YouTube a title (meta.title, or the first line of the text); list-content-types-tool lists them per platform as required_meta. A scheduled or published post also needs text or media.')]
+#[IsReadOnly(false)]
+#[IsDestructive(true)]
+#[IsOpenWorld(true)]
+#[Description('Create one post for one social account in the current workspace: a draft, a post scheduled at a custom time, a post queued in the channel\'s next free slot (queue: next) or first slot (queue: top), a queue post in one specific free slot (queue_slot, an instant from list-free-slots-tool), or a post published now. When the acting member needs approval in this workspace, a scheduled, queued or publish-now post is stored with status pending_approval instead and waits for approve-post-tool. Use create-posts-tool to create a batch. Use list-content-types-tool to discover valid content_types. '.PostPlatformMetaRules::THREAD_REPLIES_DOCUMENTATION.' '.PostPlatformMetaRules::SCHEDULING_REQUIREMENTS.' On TryPost Cloud an X post is paid from the account\'s balance when it goes out. To check the cost first, create it as a draft and read x_cost (US dollars) from preview-post-tool; when get-balance-tool is listed, compare it with the balance (workspace admins). An X post the balance does not cover fails, and is sent again from the TryPost app once the balance is topped up.')]
 class CreatePostTool extends Tool
 {
     use AuthorizesMcpTool;
@@ -54,7 +62,7 @@ class CreatePostTool extends Tool
         $validated = HostInlineMedia::forPost($workspace, Post::allowedMediaTypesFor($platforms), $validated);
 
         try {
-            $post = CreatePosts::execute($workspace, $request->user(), [
+            $post = PostCompositionValidator::forSinglePost(fn (): Post => CreatePosts::execute($workspace, $request->user(), [
                 'status' => $validated['status'] ?? Status::Draft->value,
                 'content' => $validated['content'] ?? '',
                 'media' => $validated['media'] ?? [],
@@ -63,13 +71,13 @@ class CreatePostTool extends Tool
                 'queue_slot' => $validated['queue_slot'] ?? null,
                 'label_ids' => $validated['label_ids'] ?? [],
                 'created_via' => CreatedVia::Mcp,
-                'destinations' => [$validated['platforms'][0]],
-            ])->sole();
+                'destinations' => [Arr::only($validated, ['social_account_id', 'content_type', 'meta'])],
+            ])->sole());
         } catch (QueueBusyException) {
             return Response::error(__('posts.errors.queue_busy'));
         }
 
-        $post->load(['postPlatforms.socialAccount', 'labels']);
+        $post->load(['socialAccount', 'labels']);
 
         return Response::structured((new PostResource($post))->resolve());
     }
@@ -77,7 +85,7 @@ class CreatePostTool extends Tool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'content' => $schema->string()->description('The post text, in plain text; use \n for line breaks. When link defusing is on, an X post publishes its links non-clickable (example(.)com); preview-post-tool shows the exact text each network gets. The text must fit the account limit (max_content_length in list-social-accounts-tool; on X, 25000 for an account with long_posts, else 280), Instagram takes at most 5 hashtags, and stories publish no text.'),
+            'content' => $schema->string()->description('The post text, in plain text; use \n for line breaks. preview-post-tool shows the exact text each network gets. The text must fit the account limit (max_content_length in list-social-accounts-tool; on X, 25000 for an account with long_posts, else 280), Instagram takes at most 5 hashtags, and stories publish no text.'),
             'media' => $this->mediaSchema($schema, 'Media for the post.'),
             'status' => $schema->string()
                 ->enum([Status::Draft->value, Status::Scheduled->value, Status::Publishing->value])
@@ -88,14 +96,9 @@ class CreatePostTool extends Tool
             'label_ids' => $schema->array()
                 ->items($schema->string())
                 ->description('Workspace label IDs to attach to the post.'),
-            'platforms' => $schema->array()
-                ->items($schema->object(fn ($p) => [
-                    'social_account_id' => $p->string()->required()->description('UUID of the connected social account.'),
-                    'content_type' => $p->string()->description('Format for this platform (e.g. linkedin_post, x_post, instagram_feed). Optional. Omitted, it is chosen as the web composer does: on pinterest a video makes pinterest_video_pin, several images pinterest_carousel, else pinterest_pin; on tiktok images only make tiktok_photo, else tiktok_video; every other network takes its default_content_type (list-content-types-tool). A type sent explicitly is validated against the media and refused when they do not match.'),
-                    'meta' => $p->object()->description(PostPlatformMetaRules::documentation()),
-                ]))
-                ->required()
-                ->description('Exactly one social account. Use create-posts-tool for multiple accounts.'),
+            'social_account_id' => $schema->string()->required()->description('UUID of the connected social account (list-social-accounts-tool). Use create-posts-tool for several accounts.'),
+            'content_type' => $schema->string()->description('Format for this account (e.g. linkedin_post, x_post, instagram_feed). Optional. Omitted, it is chosen as the web composer does: on pinterest a video makes pinterest_video_pin, several images pinterest_carousel, else pinterest_pin; on tiktok images only make tiktok_photo, else tiktok_video; every other network takes its default_content_type (list-content-types-tool). A type sent explicitly is validated against the media and refused when they do not match.'),
+            'meta' => $schema->object()->description(PostPlatformMetaRules::documentation()),
         ];
     }
 }

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     'bluesky' => [
         'title' => '连接 Bluesky',
@@ -54,6 +56,7 @@ return [
         'description' => '可用功能取决于你的 Instagram 账号类型以及所选的连接方式。',
         'professional_title' => '专业账号',
         'professional_types' => '（商家和创作者）',
+        'facebook_types' => '（已关联 Facebook 公共主页）',
         'badge' => '自动发布',
         'features' => [
             'automatic' => [
@@ -64,11 +67,13 @@ return [
                 'title' => '已发布帖子数据',
                 'description' => '查看过往帖子的表现',
             ],
+            'music' => [
+                'title' => 'Reels 配乐',
+                'description' => '从 Instagram 曲库添加音乐',
+            ],
         ],
         'connect' => '连接到 Instagram',
         'convert_hint' => '如有需要，Instagram 会提示你轻松转换为专业账号。',
-        'facebook_link' => '通过 Facebook 连接 Instagram',
-        'facebook_suffix' => '（如果你的 Instagram 账号已关联 Facebook）。',
         'help' => [
             'account_type' => '查看你的 Instagram 账号类型',
             'convert' => '将 Instagram 账号转换为专业账号',
@@ -187,7 +192,7 @@ return [
             'no_facebook_instagram_pages' => '未找到关联了 Instagram 账号的 Facebook 主页。',
             'no_youtube_channels' => '未找到 YouTube 频道，请先创建一个频道。',
             'not_linkedin_admin' => '你不是任何 LinkedIn 页面的管理员。',
-            'no_google_business_locations' => '未找到 Google 商家资料中的商家地点。请先验证你的商家。',
+            'no_google_business_locations' => '未找到 Google Business 的商家地点。请先验证你的商家。',
             'location_not_found' => '未找到该商家地点。',
         ],
     ],

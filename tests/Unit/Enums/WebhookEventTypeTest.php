@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Enums\Post\PublishStatus;
 use App\Enums\Post\Status as PostStatus;
 use App\Enums\Webhook\EventType;
 
@@ -12,7 +13,8 @@ test('every webhook event has the expected value', function (EventType $event, s
     [EventType::PostScheduled, 'post.scheduled'],
     [EventType::PostUnscheduled, 'post.unscheduled'],
     [EventType::PostPublished, 'post.published'],
-    [EventType::PostPartiallyPublished, 'post.partially_published'],
+    [EventType::PostDeletedOnNetwork, 'post.deleted_on_network'],
+    [EventType::PostRestored, 'post.restored'],
     [EventType::PostFailed, 'post.failed'],
     [EventType::PostDeleted, 'post.deleted'],
 ]);
@@ -22,7 +24,6 @@ test('fromPostStatus maps publishable statuses and ignores the rest', function (
 })->with([
     [PostStatus::Scheduled, EventType::PostScheduled],
     [PostStatus::Published, EventType::PostPublished],
-    [PostStatus::PartiallyPublished, EventType::PostPartiallyPublished],
     [PostStatus::Failed, EventType::PostFailed],
     [PostStatus::Draft, null],
     [PostStatus::Draft, EventType::PostUnscheduled, PostStatus::Scheduled],
@@ -30,4 +31,15 @@ test('fromPostStatus maps publishable statuses and ignores the rest', function (
     [PostStatus::Draft, null, PostStatus::Publishing],
     [PostStatus::Draft, null, PostStatus::Published],
     [PostStatus::Publishing, null],
+]);
+
+test('fromPublishStatus maps a deletion on the network and its return, and ignores the rest', function (PublishStatus $status, ?PublishStatus $previous, ?EventType $event) {
+    expect(EventType::fromPublishStatus($status, $previous))->toBe($event);
+})->with([
+    [PublishStatus::Deleted, PublishStatus::Published, EventType::PostDeletedOnNetwork],
+    [PublishStatus::Published, PublishStatus::Deleted, EventType::PostRestored],
+    [PublishStatus::Published, PublishStatus::Publishing, null],
+    [PublishStatus::Published, null, null],
+    [PublishStatus::Failed, PublishStatus::Published, null],
+    [PublishStatus::Retrying, PublishStatus::Deleted, null],
 ]);

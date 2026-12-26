@@ -7,15 +7,23 @@ namespace App\Jobs;
 use App\Enums\Notification\Channel;
 use App\Enums\Notification\Type;
 use App\Mail\PostApprovalRequested;
+use App\Mail\PostApproved;
+use App\Mail\PostRejected;
 use App\Models\Post;
 use App\Models\User;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Mail\Mailable;
+use Illuminate\Queue\Attributes\DeleteWhenMissingModels;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 
+/**
+ * Emails one member about something that happened. A job whose user or
+ * subject (a note deleted before its email went out) is gone is dropped.
+ */
+#[DeleteWhenMissingModels]
 class SendNotification implements ShouldQueue
 {
     use Queueable {
@@ -36,7 +44,7 @@ class SendNotification implements ShouldQueue
 
     public function handle(): void
     {
-        if (! $this->deliversEmail || ! $this->user->wantsEmailFor($this->type) || ! $this->keepsPendingApprovalPosts()) {
+        if (! $this->deliversEmail || ! $this->user->wantsEmailFor($this->type) || ! $this->stillAboutItsPost()) {
             return;
         }
 
@@ -59,19 +67,16 @@ class SendNotification implements ShouldQueue
     }
 
     /**
-     * An approval request lists only its posts still waiting for approval, and
-     * is not sent once every one was approved, rejected or deleted.
+     * An approval request is not sent once its post was approved, rejected or
+     * deleted, and a decision is not sent once its post was deleted.
      */
-    private function keepsPendingApprovalPosts(): bool
+    private function stillAboutItsPost(): bool
     {
-        if (! $this->mailable instanceof PostApprovalRequested) {
-            return true;
-        }
-
-        $pendingIds = Post::query()->whereIn('id', $this->mailable->postIds)->pendingApproval()->pluck('id')->all();
-        $this->mailable->postIds = array_values(array_intersect($this->mailable->postIds, $pendingIds));
-
-        return $this->mailable->postIds !== [];
+        return match (true) {
+            $this->mailable instanceof PostApprovalRequested => Post::query()->whereKey($this->mailable->postId)->pendingApproval()->exists(),
+            $this->mailable instanceof PostApproved, $this->mailable instanceof PostRejected => Post::query()->whereKey($this->mailable->postId)->exists(),
+            default => true,
+        };
     }
 
     public function failed(Throwable $exception): void

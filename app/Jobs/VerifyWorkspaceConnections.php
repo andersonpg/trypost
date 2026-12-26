@@ -36,9 +36,10 @@ class VerifyWorkspaceConnections implements ShouldQueue
     public function handle(ConnectionVerifier $verifier): void
     {
         $accounts = $this->workspace->socialAccounts()
-            ->with('workspace.owner')
+            ->with('workspace.owner', 'workspace.account.subscriptions')
             ->whereIn('status', [Status::Connected, Status::TokenExpired])
-            ->get();
+            ->get()
+            ->filter(fn (SocialAccount $account): bool => $account->isUsableByItsAccount());
 
         if ($accounts->isEmpty()) {
             return;
@@ -108,7 +109,7 @@ class VerifyWorkspaceConnections implements ShouldQueue
                 $account->update([
                     'status' => Status::Disconnected,
                     'error_message' => $e->getMessage(),
-                    'disconnected_at' => now(),
+                    'disconnected_at' => $account->disconnected_at ?? now(),
                 ]);
             } else {
                 // First failure — mark as TokenExpired (softer state).

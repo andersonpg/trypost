@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     'bluesky' => [
         'title' => 'Bluesky koppelen',
@@ -54,6 +56,7 @@ return [
         'description' => 'Functies hangen af van het type Instagram-account dat je hebt en de koppeling die je kiest.',
         'professional_title' => 'Professioneel',
         'professional_types' => '(Bedrijf & Creator)',
+        'facebook_types' => '(gekoppeld aan een Facebook-pagina)',
         'badge' => 'Automatisch posten',
         'features' => [
             'automatic' => [
@@ -64,11 +67,13 @@ return [
                 'title' => 'Statistieken van verzonden posts',
                 'description' => 'Bekijk de prestaties van eerdere posts',
             ],
+            'music' => [
+                'title' => 'Muziek in reels',
+                'description' => 'Voeg een nummer uit de bibliotheek van Instagram toe',
+            ],
         ],
         'connect' => 'Koppelen met Instagram',
         'convert_hint' => 'Instagram vraagt je indien nodig om eenvoudig over te stappen naar een professioneel account.',
-        'facebook_link' => 'Koppel Instagram via Facebook',
-        'facebook_suffix' => 'als je Instagram-account momenteel aan Facebook is gekoppeld.',
         'help' => [
             'account_type' => 'Het type van je Instagram-account vinden',
             'convert' => 'Je Instagram-account omzetten naar een professioneel account',
@@ -187,7 +192,7 @@ return [
             'no_facebook_instagram_pages' => 'Geen Facebook-pagina\'s met gekoppelde Instagram-accounts gevonden.',
             'no_youtube_channels' => 'Geen YouTube-kanalen gevonden. Maak eerst een kanaal aan.',
             'not_linkedin_admin' => 'Je bent geen beheerder van een LinkedIn-pagina.',
-            'no_google_business_locations' => 'Geen Google Bedrijfsprofiel-locaties gevonden. Verifieer eerst je bedrijf.',
+            'no_google_business_locations' => 'Geen Google Business-locaties gevonden. Verifieer eerst je bedrijf.',
             'location_not_found' => 'Locatie niet gevonden.',
         ],
     ],

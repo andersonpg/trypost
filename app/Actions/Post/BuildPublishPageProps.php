@@ -6,8 +6,8 @@ namespace App\Actions\Post;
 
 use App\Actions\Analytics\ReadPublicationAnalytics;
 use App\Actions\Post\Queue\BuildQueueTimeline;
-use App\Actions\SocialAccount\CountPostsScheduledThisWeek;
-use App\Actions\SocialAccount\CountPostsSentThisWeek;
+use App\Actions\PostNote\BuildPostNotesProps;
+use App\Actions\SocialAccount\BuildPostingGoalProgress;
 use App\Enums\Post\ScheduleMode;
 use App\Enums\Post\Status as PostStatus;
 use App\Enums\User\WeekStart;
@@ -18,6 +18,7 @@ use App\Models\SocialAccount;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\PostStatusRules;
+use App\Support\PublishFilters;
 use App\Support\RequestIds;
 use App\Support\Timezone;
 use Illuminate\Database\Eloquent\Builder;
@@ -47,7 +48,6 @@ class BuildPublishPageProps
 
     public const SENT_STATUSES = [
         PostStatus::Published,
-        PostStatus::PartiallyPublished,
         PostStatus::Failed,
     ];
 
@@ -63,12 +63,11 @@ class BuildPublishPageProps
     {
         $user = $request->user();
         $requester = self::pendingApprovalsRequester($user, $workspace);
-        $userTimezone = Timezone::normalize($user->timezone);
-        $displayTimezone = self::displayTimezone($request->query('tz'), $userTimezone);
-
-        $labelIds = RequestIds::uuidList($request->collect('labels'));
-        $untagged = $request->boolean('untagged');
-        $requestedChannelIds = $channel ? [] : RequestIds::uuidList($request->collect('channels')->unique());
+        $filters = PublishFilters::fromRequest($request, $channel, $user);
+        $displayTimezone = $filters->displayTimezone;
+        $labelIds = $filters->labelIds;
+        $untagged = $filters->untagged;
+        $requestedChannelIds = $filters->requestedChannelIds;
 
         $workspaceAccounts = null;
         $filterAccounts = function () use (&$workspaceAccounts, $channel, $workspace): Collection {
@@ -81,19 +80,21 @@ class BuildPublishPageProps
             default => $filterAccounts(),
         };
 
-        $scopedChannelIds = $channel ? [$channel->id] : ($requestedChannelIds !== [] ? $requestedChannelIds : null);
+        $basePosts = $workspace->posts()->onChannels($filters->scopedChannelIds);
 
-        $basePosts = $workspace->posts()->onChannels($scopedChannelIds);
-
-        $openPostNotesId = self::uuidQuery($request, 'notes');
-        $openPostDetailsId = self::uuidQuery($request, 'post');
+        $openPostNotesId = RequestIds::uuid($request->query('notes'));
+        $openPostDetailsId = RequestIds::uuid($request->query('post'));
         $focusedPostId = $openPostNotesId ?? $openPostDetailsId;
+        $focusScope = $basePosts;
+        if ($openPostDetailsId !== null && $channel === null) {
+            $focusScope = $workspace->posts();
+        }
 
-        $resolveTab = fn (mixed $requested, ?string $focusedId): string => self::tab($requested, $focusedId ? (clone $basePosts)->whereKey($focusedId)->visiblePendingApprovalsFor($requester)->value('status') : null);
+        $resolveTab = fn (mixed $requested, ?string $focusedId): string => self::tab($requested, $focusedId ? (clone $focusScope)->whereKey($focusedId)->visiblePendingApprovalsFor($requester)->value('status') : null);
 
         $tab = $resolveTab($request->query('tab'), $focusedPostId);
 
-        $cards = fn (): Builder => self::cardQuery(clone $basePosts, $scopedChannelIds, $labelIds, $untagged);
+        $cards = fn (): Builder => self::cardQuery(clone $basePosts, $labelIds, $untagged);
 
         $hasDataResult = null;
         $hasData = function () use (&$hasDataResult, $tab, $workspace, $channel, $requester): bool {
@@ -118,11 +119,7 @@ class BuildPublishPageProps
             'displayTimezone' => $displayTimezone,
             'timezones' => fn (): array => Timezone::options(),
             'labels' => fn () => $workspace->labels()->orderBy('name')->get(['id', 'name', 'color']),
-            'filters' => [
-                'labels' => $labelIds,
-                'untagged' => $untagged,
-                'channels' => $requestedChannelIds,
-            ],
+            'filters' => $filters->toProp(),
             'filterAccounts' => fn () => SocialAccountResource::collection($filterAccounts()),
             'hasData' => $hasData,
             'hasQueueSlots' => $hasQueueSlots,
@@ -137,16 +134,15 @@ class BuildPublishPageProps
             $props['queue'] = $defersList ? Inertia::defer($queue) : $queue;
         }
 
-        $posts = Inertia::scroll(fn () => self::paginatedCards($tab, $cards(), $tab === self::TAB_QUEUE ? null : $focusedPostId, $requester));
+        $posts = Inertia::scroll(fn () => self::paginatedCards($tab, $cards(), $tab === self::TAB_QUEUE ? null : $focusedPostId, $requester))->matchOn('data.id');
         $props['posts'] = $defersList ? $posts->defer() : $posts;
 
         return [
             ...$props,
             'openComposer' => $editPost !== null,
             'openComposerAssistant' => $request->boolean('assistant'),
-            'openPostNotesId' => $openPostNotesId,
-            'openPostDetailsId' => $openPostDetailsId,
-            'highlightNoteId' => is_string($request->query('note')) ? $request->query('note') : null,
+            ...BuildPostNotesProps::handle($request, $workspace),
+            'openPostDetails' => fn (): ?array => self::postDetails($focusScope, $openPostDetailsId, $requester),
             'authUserId' => $user->id,
             'editPost' => $editPost,
         ];
@@ -159,22 +155,9 @@ class BuildPublishPageProps
     {
         return [
             ...SocialAccountResource::make($channel)->resolve(),
-            'posting_goal' => $channel->posting_goal,
-            'sent_this_week' => CountPostsSentThisWeek::handle($channel, $weekStart),
-            'scheduled_this_week' => CountPostsScheduledThisWeek::handle($channel, $weekStart),
+            ...BuildPostingGoalProgress::forChannel($channel, $weekStart),
             'has_grid' => $channel->platform->hasProfileGrid(),
         ];
-    }
-
-    public static function displayTimezone(mixed $requested, string $userTimezone): string
-    {
-        if (! is_string($requested) || $requested === '') {
-            return $userTimezone;
-        }
-
-        $normalized = Timezone::normalize($requested);
-
-        return $normalized === Timezone::DEFAULT && $requested !== Timezone::DEFAULT ? $userTimezone : $normalized;
     }
 
     /**
@@ -183,10 +166,7 @@ class BuildPublishPageProps
      */
     private static function hasData(string $tab, Workspace $workspace, ?SocialAccount $channel, ?User $requester): bool
     {
-        $posts = $workspace->posts()->when($channel !== null, fn (Builder $query) => $query->whereHas(
-            'postPlatforms',
-            fn (Builder $platforms) => $platforms->enabled()->where('social_account_id', $channel->id),
-        ));
+        $posts = $workspace->posts()->when(filled($channel), fn (Builder $query) => $query->where('posts.social_account_id', $channel->id));
 
         return match ($tab) {
             self::TAB_QUEUE => $posts->where(fn (Builder $query) => $query
@@ -232,13 +212,6 @@ class BuildPublishPageProps
         return $resolveTab(data_get($query, 'tab'), $focusedId) === $tab;
     }
 
-    private static function uuidQuery(Request $request, string $key): ?string
-    {
-        $value = $request->query($key);
-
-        return is_string($value) && Str::isUuid($value) ? $value : null;
-    }
-
     private static function tab(mixed $requested, ?PostStatus $focusedPostStatus): string
     {
         if (blank($requested) && $focusedPostStatus !== null) {
@@ -279,6 +252,33 @@ class BuildPublishPageProps
     }
 
     /**
+     * A details link opens its post independently of list filters and pagination.
+     * Keep the channel and workspace scope, including which approval requests the viewer can see.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function postDetails(HasMany $basePosts, ?string $id, ?User $requester): ?array
+    {
+        if ($id === null) {
+            return null;
+        }
+
+        $posts = self::cardQuery(clone $basePosts, [], false)
+            ->visiblePendingApprovalsFor($requester)
+            ->whereKey($id)
+            ->get();
+
+        if ($posts->isEmpty()) {
+            return null;
+        }
+
+        self::decorate($posts);
+        self::attachMetrics($posts);
+
+        return PostCardResource::make($posts->first())->resolve();
+    }
+
+    /**
      * The user whose own requests are the only pending posts they see; null for
      * an approver, who sees every one (see Post::scopeVisiblePendingApprovalsFor()).
      */
@@ -288,16 +288,13 @@ class BuildPublishPageProps
     }
 
     /**
-     * @param  list<string>|null  $channelIds
      * @param  list<string>  $labelIds
      */
-    public static function cardQuery(HasMany $basePosts, ?array $channelIds, array $labelIds, bool $untagged): Builder
+    public static function cardQuery(HasMany $basePosts, array $labelIds, bool $untagged): Builder
     {
         return $basePosts->getQuery()
             ->with([
-                'postPlatforms' => fn ($platforms) => $platforms->enabled()
-                    ->when($channelIds !== null, fn ($platforms) => $platforms->whereIn('social_account_id', $channelIds))
-                    ->with('socialAccount'),
+                'socialAccount',
                 'user.avatarMedia',
                 'labels',
             ])
@@ -335,7 +332,7 @@ class BuildPublishPageProps
             ->get();
 
         $publishing = $cards()
-            ->where('status', PostStatus::Publishing)
+            ->publishing()
             ->orderBy('posts.scheduled_at')
             ->orderBy('posts.id')
             ->limit((int) config('app.pagination.default'))
@@ -366,9 +363,7 @@ class BuildPublishPageProps
                 ->latest('posts.created_at'),
             self::TAB_APPROVALS => $query->pendingApproval()
                 ->visiblePendingApprovalsFor($requester)
-                ->orderByRaw('CASE WHEN posts.scheduled_at IS NULL THEN 1 ELSE 0 END')
-                ->orderBy('posts.scheduled_at')
-                ->orderBy('posts.approval_requested_at'),
+                ->approvalOrder(),
             default => $query->whereIn('status', self::SENT_STATUSES)
                 ->latestAttempt(),
         };
@@ -381,13 +376,14 @@ class BuildPublishPageProps
             self::attachMetrics($paginator->getCollection());
         }
 
-        return $paginator->through(fn (Post $post): array => PostCardResource::make($post)->resolve());
+        return $paginator->through(PostCardResource::serializer());
     }
 
     /**
-     * Marks each post with what the viewer may do on its card. `can_delete` comes
-     * from PostPolicy::delete, evaluated once per kind of authorship (the policy
-     * reads only the workspace, the status and who wrote or requested the post).
+     * Marks each post with what the viewer may do on its card. `can_delete` and
+     * `can_edit` come from PostPolicy::delete and ::update, evaluated once per kind
+     * of authorship (the policies read only the workspace, the status and who
+     * wrote or requested the post).
      *
      * @param  Collection<int, Post>  $posts
      */
@@ -397,6 +393,8 @@ class BuildPublishPageProps
 
         $viewer = Auth::user();
         $deletable = [];
+        $editable = [];
+        $retryable = app(RetryPostForUser::class)->idsRetryableBy($viewer, $posts);
 
         foreach ($posts as $post) {
             $authorship = implode(':', [
@@ -406,18 +404,18 @@ class BuildPublishPageProps
                 (int) ($post->approval_requested_by === null),
                 (int) ($post->approval_requested_by === $viewer?->id),
             ]);
-            $deletable[$authorship] ??= $viewer !== null
+            $deletable[$authorship] ??= filled($viewer)
                 && Gate::forUser($viewer)->allows('delete', $post->loadMissing($post->approval_requested_by === null ? 'user' : 'approvalRequestedBy'));
+            $editable[$authorship] ??= filled($viewer) && Gate::forUser($viewer)->allows('update', $post);
             $post->unsetRelation('approvalRequestedBy');
             $post->setAttribute('can_delete', $deletable[$authorship] && ! PostStatusRules::blocksDeletion($post));
+            $post->setAttribute('can_edit', $editable[$authorship] && ! PostStatusRules::blocksEditing($post));
 
-            foreach ($post->postPlatforms as $platform) {
-                $account = $platform->socialAccount;
+            $post->setAttribute('can_retry', $retryable->contains($post->id));
 
-                if ($account === null) {
-                    continue;
-                }
+            $account = $post->socialAccount;
 
+            if (filled($account)) {
                 $hasSchedule[$account->id] ??= $account->hasPostingSchedule();
                 $account->setAttribute('has_posting_schedule', $hasSchedule[$account->id]);
             }
@@ -436,15 +434,10 @@ class BuildPublishPageProps
             return;
         }
 
-        $metrics = app(ReadPublicationAnalytics::class)->latestForPost(
-            $first,
-            $posts->flatMap(fn (Post $post) => $post->postPlatforms)->values(),
-        );
+        $metrics = app(ReadPublicationAnalytics::class)->latestForPosts($first->workspace_id, $posts->values());
 
         foreach ($posts as $post) {
-            $post->setAttribute('metrics', $post->postPlatforms
-                ->mapWithKeys(fn ($platform): array => [$platform->id => data_get($metrics, $platform->id)])
-                ->all());
+            $post->setAttribute('metrics', data_get($metrics, $post->id));
         }
     }
 }

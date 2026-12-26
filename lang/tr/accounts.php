@@ -56,6 +56,7 @@ return [
         'description' => 'Özellikler, sahip olduğunuz Instagram hesabı türüne ve seçtiğiniz bağlantıya bağlıdır.',
         'professional_title' => 'Profesyonel',
         'professional_types' => '(İşletme ve İçerik Üreticisi)',
+        'facebook_types' => '(bir Facebook sayfasına bağlı)',
         'badge' => 'Otomatik paylaşım',
         'features' => [
             'automatic' => [
@@ -66,11 +67,13 @@ return [
                 'title' => 'Gönderilen gönderi metrikleri',
                 'description' => 'Geçmiş gönderilerin performansını görün',
             ],
+            'music' => [
+                'title' => 'Reels\'te müzik',
+                'description' => 'Instagram kitaplığından bir parça ekle',
+            ],
         ],
         'connect' => 'Instagram\'a bağlan',
         'convert_hint' => 'Gerekirse Instagram, hesabınızı kolayca profesyonel hesaba dönüştürmenizi isteyecek.',
-        'facebook_link' => 'Instagram\'ı Facebook üzerinden bağlayın',
-        'facebook_suffix' => '(Instagram hesabınız şu anda Facebook\'a bağlıysa).',
         'help' => [
             'account_type' => 'Instagram hesap türünüzü öğrenme',
             'convert' => 'Instagram hesabınızı profesyonel hesaba dönüştürme',
@@ -189,7 +192,7 @@ return [
             'no_facebook_instagram_pages' => 'Bağlı Instagram hesabı olan Facebook Sayfası bulunamadı.',
             'no_youtube_channels' => 'YouTube kanalı bulunamadı. Lütfen önce bir kanal oluşturun.',
             'not_linkedin_admin' => 'Hiçbir LinkedIn sayfasının yöneticisi değilsiniz.',
-            'no_google_business_locations' => 'Google İşletme Profili konumu bulunamadı. Önce işletmenizi doğrulayın.',
+            'no_google_business_locations' => 'Google Business konumu bulunamadı. Önce işletmenizi doğrulayın.',
             'location_not_found' => 'Konum bulunamadı.',
         ],
     ],

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Jobs\Analytics;
 
-use App\Actions\Analytics\UpsertAnalyticsPublication;
 use App\Actions\Analytics\WritePublicationDailySnapshot;
+use App\Actions\Post\AssignTikTokVideoId;
 use App\Enums\Analytics\PublicationAvailability;
 use App\Enums\Analytics\PublicationContentType;
 use App\Enums\SocialAccount\Platform;
@@ -25,6 +25,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
+use Illuminate\Support\Facades\DB;
 
 class CollectPublicationMetrics implements ShouldQueue
 {
@@ -82,7 +83,7 @@ class CollectPublicationMetrics implements ShouldQueue
 
     public function handle(
         PublicationMetricsCollectorFactory $collectors,
-        UpsertAnalyticsPublication $publications,
+        AssignTikTokVideoId $assignVideoId,
         WritePublicationDailySnapshot $writer,
         AnalyticsJobLog $log,
     ): void {
@@ -90,53 +91,65 @@ class CollectPublicationMetrics implements ShouldQueue
         $today = CarbonImmutable::now('UTC')->startOfDay();
 
         if ($date->lessThan($today)) {
+            if ($this->isAlreadyMeasured()) {
+                return;
+            }
+
             self::dispatch($this->publicationId, $today->toDateString(), $this->baseline);
 
             return;
         }
 
         $publication = AnalyticsPublication::query()->available()->find($this->publicationId);
-        $account = $publication ? SocialAccount::query()
-            ->connected()
+        $channel = $publication ? SocialAccount::query()
+            ->collectingAnalytics()
             ->includedInAnalytics()
             ->find($publication->social_account_id) : null;
 
-        if (! $publication || ! $account || ! $this->eligible($publication, $account, $date)) {
+        if (! $publication
+            || ! $channel?->workspace->account->hasAppAccess()
+            || ! $this->eligible($publication, $channel, $date)) {
             return;
         }
 
-        $publication->setRelation('socialAccount', $account);
+        $publication->setRelation('socialAccount', $channel);
+        $readStartedAt = CarbonImmutable::now('UTC')->startOfSecond();
 
         try {
             $collector = $collectors->for($publication->platform);
 
             if ($collector instanceof TikTokPublicationMetricsCollector
-                && $publication->post_platform_id
-                && ! ctype_digit($publication->remote_id)) {
-                $publications->reconcileRemoteId($publication, $collector->publicVideoId($publication));
+                && ! ctype_digit($publication->remote_id)
+                && filled($publication->post)) {
+                $assignVideoId->handle($publication->post, $collector->publicVideoId($publication));
+                $publication->refresh()->setRelation('socialAccount', $channel);
             }
 
             $observation = $collector->collect($publication, $date);
             $writer->handle($publication, $observation);
-            $log->record($account, 'publication_metrics', $this->observationDate, $this->attempts(), 'actual');
+            $log->record($channel, 'publication_metrics', $this->observationDate, $this->attempts(), 'actual');
 
             if ($publication->metric_failures > 0) {
                 $publication->forceFill(['metric_failures' => 0])->save();
             }
         } catch (AnalyticsCollectionException $exception) {
-            $log->record($account, 'publication_metrics', $this->observationDate, $this->attempts(), $exception->category);
-            $this->recordTerminalFailure($publication, $exception);
+            if ($exception->skipped) {
+                return;
+            }
+
+            $log->record($channel, 'publication_metrics', $this->observationDate, $this->attempts(), $exception->category);
+            $this->recordTerminalFailure($publication, $exception, $readStartedAt);
             $this->retry($publication, $date, $exception->category, $exception->retryAt, $log);
         } catch (ConnectionException) {
-            $log->record($account, 'publication_metrics', $this->observationDate, $this->attempts(), 'transient');
+            $log->record($channel, 'publication_metrics', $this->observationDate, $this->attempts(), 'transient');
             $this->retry($publication, $date, 'transient', null, $log);
         }
     }
 
-    private function recordTerminalFailure(AnalyticsPublication $publication, AnalyticsCollectionException $exception): void
+    private function recordTerminalFailure(AnalyticsPublication $publication, AnalyticsCollectionException $exception, CarbonImmutable $readStartedAt): void
     {
         if ($exception->gone) {
-            $publication->forceFill(['availability' => PublicationAvailability::Deleted])->save();
+            $this->recordGone($publication, $exception, $readStartedAt);
 
             return;
         }
@@ -155,6 +168,28 @@ class CollectPublicationMetrics implements ShouldQueue
         ])->save();
     }
 
+    /**
+     * Under the row lock discovery writes with, so a sync that saw the post since
+     * the second this read started wins over the deletion. A sync earlier in that
+     * same second wins too: the deletion then waits for the next read.
+     */
+    private function recordGone(AnalyticsPublication $publication, AnalyticsCollectionException $exception, CarbonImmutable $readStartedAt): void
+    {
+        DB::transaction(function () use ($publication, $exception, $readStartedAt): void {
+            $current = AnalyticsPublication::query()->lockForUpdate()->find($publication->id);
+
+            if (blank($current) || $current->last_seen_at?->greaterThanOrEqualTo($readStartedAt)) {
+                return;
+            }
+
+            $current->forceFill(['availability' => PublicationAvailability::Deleted])->save();
+
+            if ($exception->deletedOnNetwork) {
+                $current->post?->markPublicationDeleted();
+            }
+        });
+    }
+
     private function eligible(AnalyticsPublication $publication, SocialAccount $account, CarbonImmutable $date): bool
     {
         if ($account->workspace_id !== $publication->workspace_id
@@ -170,16 +205,22 @@ class CollectPublicationMetrics implements ShouldQueue
             return false;
         }
 
-        if (! $this->baseline && ! $isStory) {
-            $ageLimit = SyncCadence::metricsWindowDays($publication->platform);
-
-            if ($publication->provider_published_at->lessThan($date->subDays($ageLimit)->startOfDay())) {
-                return false;
-            }
+        if (! $this->baseline && ! $isStory
+            && $publication->provider_published_at->lessThan(SyncCadence::metricsWindowStart($publication->platform, $date))) {
+            return false;
         }
 
-        return $this->refreshSameDay || ! AnalyticsPublicationDailySnapshot::query()
-            ->where('publication_id', $publication->id)
+        return ! $this->isAlreadyMeasured();
+    }
+
+    private function isAlreadyMeasured(): bool
+    {
+        if ($this->refreshSameDay) {
+            return false;
+        }
+
+        return AnalyticsPublicationDailySnapshot::query()
+            ->where('publication_id', $this->publicationId)
             ->where('date', $this->observationDate)
             ->exists();
     }
