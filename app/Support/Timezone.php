@@ -32,7 +32,13 @@ class Timezone
 
         $canonical = once(fn (): Collection => collect(DateTimeZone::listIdentifiers())->flip());
 
-        return collect([$value, IntlTimeZone::getIanaID($value)])
+        $candidates = [$value];
+
+        if (class_exists(IntlTimeZone::class) && method_exists(IntlTimeZone::class, 'getIanaID')) {
+            $candidates[] = IntlTimeZone::getIanaID($value);
+        }
+
+        return collect($candidates)
             ->first(fn (mixed $zone): bool => is_string($zone) && $canonical->has($zone));
     }
 
