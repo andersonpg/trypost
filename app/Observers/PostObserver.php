@@ -137,3 +137,4 @@ class PostObserver
     {
         return $post->publish_status->wentOut() !== $post->getOriginal('publish_status')->wentOut();
     }
+}
