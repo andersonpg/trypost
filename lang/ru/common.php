@@ -3,17 +3,15 @@
 declare(strict_types=1);
 
 return [
+    'beta' => 'Бета',
 
     'back' => 'Назад',
 
-    'beta' => 'Бета',
-
     'confirm_modal' => [
-        'cannot_be_undone' => 'Это действие нельзя отменить.',
         'type' => 'Введите',
         'to_confirm' => 'для подтверждения.',
         'copy_to_clipboard' => 'Копировать в буфер обмена',
-        'delete_keyword' => 'удалить',
+        'delete_keyword' => 'УДАЛИТЬ',
     ],
 
     'photo_upload' => [
@@ -60,11 +58,25 @@ return [
     'cancel' => 'Отмена',
     'clear' => 'Очистить',
     'close' => 'Закрыть',
+    'more' => 'Еще',
+    'play' => 'Воспроизвести',
+    'loading' => 'Загрузка...',
     'loading_more' => 'Загрузка...',
 
     'actions' => [
         'copy' => 'Копировать',
         'copied' => 'Скопировано',
         'copy_failed' => 'Не удалось скопировать в буфер обмена',
+    ],
+
+    'media_lightbox' => [
+        'title' => 'Просмотр медиа',
+        'previous' => 'Назад',
+        'next' => 'Далее',
+        'zoom_in' => 'Увеличить',
+        'zoom_out' => 'Уменьшить',
+        'counter' => ':current / :total',
+        'go_to' => 'Показать элемент :number',
+        'open' => 'Открыть просмотр',
     ],
 ];

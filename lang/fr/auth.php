@@ -24,30 +24,28 @@ return [
 
     'legal' => 'En continuant, vous acceptez nos <a href=":terms_url" target="_blank">Conditions d\'utilisation</a> et notre <a href=":privacy_url" target="_blank">Politique de confidentialité</a>.',
 
-    'slides' => [
-        'calendar' => [
-            'title' => 'Calendrier visuel',
-            'description' => 'Planifiez et programmez votre contenu avec un calendrier intuitif en glisser-déposer, sur tous vos comptes sociaux.',
+    'reviews' => [
+        'eyebrow' => '5/5 sur G2',
+        'heading' => 'Adoré de ceux qui publient chaque jour',
+        'paulo_dantas' => [
+            'role' => 'Fondateur, chatadv.com.br',
+            'quote' => 'La simplicité pour créer, organiser et diffuser du contenu sur tous les réseaux sociaux. Avec le MCP, nous utilisons l\'IA de notre choix, comme Claude ou ChatGPT, pour créer le contenu et le programmer dans la foulée.',
         ],
-        'scheduling' => [
-            'title' => 'Programmation intelligente',
-            'description' => 'Programmez des publications sur LinkedIn, X, Instagram, TikTok, YouTube et plus encore — le tout depuis un seul endroit.',
+        'diego' => [
+            'role' => 'CEO, Globalfy.com',
+            'quote' => 'J\'aime la simplicité de TryPost. Je peux créer une publication directement dans Claude, puis utiliser le MCP pour la publier et la programmer. Tout était configuré en cinq minutes.',
         ],
-        'media' => [
-            'title' => 'Médias riches',
-            'description' => 'Publiez des images, des carrousels, des stories et des reels. Chaque plateforme reçoit automatiquement le bon format.',
+        'luiz' => [
+            'role' => 'Créateur de contenu',
+            'quote' => 'J\'adore la facilité avec laquelle je connecte mes outils et agents IA et programme mes publications sur 9 réseaux sociaux en quelques minutes.',
         ],
-        'video' => [
-            'title' => 'Publication de vidéos',
-            'description' => 'Importez vos vidéos une seule fois et publiez-les sur TikTok, YouTube Shorts, Instagram Reels et Facebook Reels.',
+        'pedro' => [
+            'role' => 'Fondateur, templated.io',
+            'quote' => 'Vraiment facile à utiliser et à intégrer. Avec le MCP, je n\'ai besoin de l\'interface que pour connecter les comptes de réseaux sociaux.',
         ],
-        'team' => [
-            'title' => 'Espaces de travail d\'équipe',
-            'description' => 'Invitez votre équipe, attribuez des rôles et gérez plusieurs marques depuis des espaces de travail distincts.',
-        ],
-        'signatures' => [
-            'title' => 'Signatures',
-            'description' => 'Enregistrez des signatures réutilisables (hashtags, liens, formules de fin) et ajoutez-les à vos publications en un clic.',
+        'paulo_castellano' => [
+            'role' => 'Fondateur, changelogfy.com',
+            'quote' => 'J\'adore l\'intégration MCP : elle me permet de gérer tous mes comptes de réseaux sociaux depuis Claude ou ChatGPT.',
         ],
     ],
 
@@ -60,8 +58,7 @@ return [
     'github_email_unavailable' => 'Impossible de récupérer votre e-mail depuis GitHub. Rendez votre e-mail GitHub public ou accordez l\'autorisation d\'accès à l\'e-mail, puis réessayez.',
 
     'login' => [
-        'title' => 'Connectez-vous à votre compte',
-        'description' => 'Saisissez votre e-mail et votre mot de passe ci-dessous pour vous connecter',
+        'title' => 'Connexion à TryPost',
         'page_title' => 'Connexion',
         'email' => 'Adresse e-mail',
         'password' => 'Mot de passe',
@@ -75,10 +72,8 @@ return [
     ],
 
     'register' => [
-        'title' => 'Tout votre calendrier social, au même endroit',
-        'description' => 'Créez votre compte et commencez à programmer des publications sur tous les réseaux.',
+        'title' => 'Créer un compte TryPost',
         'page_title' => 'Inscription',
-        'signup_with_email' => 'S\'inscrire avec un e-mail',
         'name' => 'Nom',
         'name_placeholder' => 'Nom complet',
         'email' => 'Adresse e-mail',
@@ -88,6 +83,12 @@ return [
         'submit' => 'Créer un compte',
         'has_account' => 'Vous avez déjà un compte ?',
         'log_in' => 'Se connecter',
+        'password_requirements' => [
+            'min' => 'Au moins :count caractères',
+            'mixed_case' => 'Majuscules et minuscules',
+            'number' => 'Au moins 1 chiffre',
+            'symbol' => 'Au moins 1 symbole',
+        ],
     ],
 
     'forgot_password' => [

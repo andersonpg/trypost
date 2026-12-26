@@ -32,7 +32,9 @@ test('content type exposes max video duration in seconds', function () {
     expect(ContentType::InstagramReel->maxVideoDurationSec())->toBe(15 * 60);
     expect(ContentType::FacebookReel->maxVideoDurationSec())->toBe(90);
     expect(ContentType::YouTubeShort->maxVideoDurationSec())->toBe(3 * 60);
-    expect(ContentType::TikTokVideo->maxVideoDurationSec())->toBeNull();
+    expect(ContentType::XPost->maxVideoDurationSec())->toBe(20 * 60);
+    expect(ContentType::BlueskyPost->maxVideoDurationSec())->toBe(10 * 60);
+    expect(ContentType::TikTokVideo->maxVideoDurationSec())->toBe(10 * 60);
 });
 
 test('media rules for frontend expose the full editor rule set keyed by content type', function () {
@@ -45,20 +47,28 @@ test('media rules for frontend expose the full editor rule set keyed by content 
         'accept_images' => false,
         'accept_videos' => true,
         'requires_media' => true,
-        'max_video_bytes' => 1 * 1024 * 1024 * 1024,
+        'max_video_bytes' => 300 * 1024 * 1024,
         'max_video_duration_sec' => 900,
-        'aspect_ratio_min' => 0.5,
-        'aspect_ratio_max' => 0.6,
+        'aspect_ratio_min' => null,
+        'aspect_ratio_max' => null,
+        'video_aspect_ratio_min' => 0.01,
+        'video_aspect_ratio_max' => 10.0,
     ]);
 
     expect($rules['facebook_reel']['max_video_duration_sec'])->toBe(90);
-    expect($rules['tiktok_video']['max_video_duration_sec'])->toBeNull();
+    expect($rules['tiktok_video']['max_video_duration_sec'])->toBe(10 * 60);
     expect($rules['linkedin_post']['max_document_bytes'])->toBe(100 * 1024 * 1024);
     expect($rules['pinterest_carousel']['min_files'])->toBe(2);
     expect($rules['x_post']['accepts_gif'])->toBeTrue();
     expect($rules['instagram_feed']['requires_media'])->toBeTrue();
+    expect($rules['instagram_feed'])->toMatchArray(['aspect_ratio_min' => 0.75, 'aspect_ratio_max' => 1.91, 'video_aspect_ratio_min' => 0.01, 'video_aspect_ratio_max' => 10.0]);
+    expect($rules['instagram_story'])->toMatchArray(['aspect_ratio_min' => null, 'video_aspect_ratio_min' => 0.1, 'video_aspect_ratio_max' => 10.0]);
+    expect($rules['facebook_reel'])->toMatchArray(['video_aspect_ratio_min' => 0.5, 'video_aspect_ratio_max' => 0.6]);
+    expect($rules['youtube_short'])->toMatchArray(['video_aspect_ratio_min' => null, 'video_aspect_ratio_max' => null]);
     expect($rules['discord_message']['accepts_gif'])->toBeTrue();
     expect($rules['telegram_post']['accepts_gif'])->toBeTrue();
+    expect($rules['bluesky_post']['accepts_mov'])->toBeTrue();
+    expect($rules['x_post']['accepts_mov'])->toBeTrue();
 });
 
 test('listing array mirrors media capability fields for api and mcp', function () {
@@ -139,7 +149,8 @@ test('content type supports image correctly', function () {
     expect(ContentType::LinkedInPost->supportsImage())->toBeTrue();
     expect(ContentType::InstagramReel->supportsImage())->toBeFalse();
     expect(ContentType::FacebookReel->supportsImage())->toBeFalse();
-    expect(ContentType::FacebookStory->supportsImage())->toBeFalse();
+    expect(ContentType::FacebookStory->supportsImage())->toBeTrue();
+    expect(ContentType::FacebookStory->autoFitsImage())->toBeTrue();
     expect(ContentType::TikTokVideo->supportsImage())->toBeFalse();
     expect(ContentType::YouTubeShort->supportsImage())->toBeFalse();
 });
@@ -198,7 +209,7 @@ test('media rules preserve pre-centralization editor limits for mapped types', f
             'accepts_gif' => false,
             'max_files' => 1,
             'max_video_duration_sec' => 900,
-            'max_video_bytes' => min(1 * $gb, $hardVideo),
+            'max_video_bytes' => min(300 * $mb, $hardVideo),
         ],
         'youtube_short' => [
             'requires_media' => true,
@@ -232,19 +243,49 @@ test('media rules preserve pre-centralization editor limits for mapped types', f
         'x_post' => [
             'requires_media' => false,
             'accepts_gif' => true,
+            'accepts_mov' => true,
             'max_files' => 4,
-            'max_video_duration_sec' => 140,
-            'max_video_bytes' => min(512 * $mb, $hardVideo),
+            'max_video_duration_sec' => 20 * 60,
+            'max_video_bytes' => min(8 * $gb, $hardVideo),
+        ],
+        'bluesky_post' => [
+            'requires_media' => false,
+            'accepts_gif' => true,
+            'accepts_mov' => true,
+            'max_files' => 4,
+            'max_video_duration_sec' => 10 * 60,
+            // Lexicon maxSize is decimal bytes, not MiB. Images are not capped: the publisher re-encodes them under the blob limit.
+            'max_image_bytes' => null,
+            'max_video_bytes' => min(300_000_000, $hardVideo),
         ],
         'discord_message' => [
             'requires_media' => false,
             'accepts_gif' => true,
+            'accepts_mov' => true,
             'max_files' => 10,
+            'max_image_bytes' => min(20 * $mb, $hardImage),
+            'max_video_bytes' => min(20 * $mb, $hardVideo),
         ],
         'telegram_post' => [
             'requires_media' => false,
             'accepts_gif' => true,
+            'accepts_mov' => true,
             'max_files' => 10,
+            'max_image_bytes' => min(5 * $mb, $hardImage),
+            'max_video_bytes' => min(20 * $mb, $hardVideo),
+        ],
+        'tiktok_video' => [
+            'requires_media' => true,
+            'accepts_gif' => false,
+            'max_files' => 1,
+            'max_video_duration_sec' => 10 * 60,
+            'max_video_bytes' => min(4 * $gb, $hardVideo),
+        ],
+        'tiktok_photo' => [
+            'requires_media' => true,
+            'accepts_gif' => false,
+            'max_files' => 35,
+            'max_image_bytes' => min(20 * $mb, $hardImage),
         ],
     ];
 
@@ -283,6 +324,24 @@ test('media byte caps never exceed the global upload hard limits', function () {
     expect(ContentType::YouTubeShort->maxVideoBytes())->toBe($hardVideo)
         ->and(ContentType::PinterestPin->maxImageBytes())->toBe($hardImage)
         ->and(ContentType::FacebookPost->maxVideoBytes())->toBe($hardVideo);
+});
+
+test('bluesky caps use the lexicon decimal byte values, not mebibytes', function () {
+    config()->set('trypost.media.max_size_mb.image', 1024);
+    config()->set('trypost.media.max_size_mb.video', 4096);
+
+    expect(ContentType::BlueskyPost->maxVideoBytes())->toBe(300_000_000)
+        ->and(ContentType::BlueskyPost->maxVideoBytes())->toBeLessThan(300 * 1024 * 1024);
+});
+
+test('bluesky leaves the original image uncapped because the publisher re-encodes it under the 2 MB blob limit', function () {
+    expect(ContentType::BlueskyPost->maxImageBytes())->toBeNull();
+});
+
+test('bluesky publisher skip threshold is never below the advertised video cap', function () {
+    // Otherwise a video the editor accepted would silently publish as text.
+    expect((int) config('trypost.platforms.bluesky.video_max_bytes'))
+        ->toBeGreaterThanOrEqual(ContentType::BlueskyPost->maxVideoBytes());
 });
 
 test('can get content types for platform', function () {
@@ -351,3 +410,97 @@ test('linkedin exposes a single post content type per account kind', function ()
     expect(ContentType::forPlatform(Platform::LinkedIn))->toHaveCount(1)->toContain(ContentType::LinkedInPost);
     expect(ContentType::forPlatform(Platform::LinkedInPage))->toHaveCount(1)->toContain(ContentType::LinkedInPagePost);
 });
+
+test('google business post maps to the google business platform', function () {
+    expect(ContentType::GoogleBusinessPost->platform())->toBe(Platform::GoogleBusiness);
+});
+
+test('google business post media rules allow at most one image, no video', function () {
+    expect(ContentType::GoogleBusinessPost->maxMediaCount())->toBe(1);
+    expect(ContentType::GoogleBusinessPost->supportsVideo())->toBeFalse();
+    expect(ContentType::GoogleBusinessPost->supportsImage())->toBeTrue();
+    expect(ContentType::GoogleBusinessPost->supportsDocument())->toBeFalse();
+    expect(ContentType::GoogleBusinessPost->acceptsGif())->toBeFalse();
+    expect(ContentType::GoogleBusinessPost->requiresMedia())->toBeFalse();
+});
+
+test('google business post is the default content type for the platform', function () {
+    expect(ContentType::defaultFor(Platform::GoogleBusiness))->toBe(ContentType::GoogleBusinessPost);
+});
+
+test('media rules carry crop presets and editor tab availability', function () {
+    expect(ContentType::InstagramFeed->mediaRules())->toMatchArray([
+        'supports_alt_text' => true,
+        'supports_user_tags' => true,
+        'supports_video_cover' => true,
+        'crop_presets' => ['3:4', '4:5', '1:1', '1.91:1'],
+    ]);
+
+    expect(ContentType::InstagramStory->mediaRules()['supports_user_tags'])->toBeFalse();
+
+    expect(ContentType::TikTokPhoto->mediaRules())->toMatchArray([
+        'supports_alt_text' => false,
+        'crop_presets' => ['4:3', '16:9', '9:16', '1:1'],
+    ]);
+
+    expect(ContentType::TikTokVideo->mediaRules())->toMatchArray([
+        'supports_alt_text' => false,
+        'supports_video_cover' => true,
+    ]);
+
+    expect(ContentType::XPost->mediaRules())->toMatchArray([
+        'supports_alt_text' => true,
+        'supports_user_tags' => false,
+        'supports_video_cover' => false,
+        'crop_presets' => ['1:1', '4:3', '16:9', '2:1'],
+    ]);
+
+    expect(ContentType::GoogleBusinessPost->mediaRules()['supports_alt_text'])->toBeFalse();
+    expect(ContentType::defaultCropPresets())->toBe(['1:1', '9:16']);
+});
+
+test('crop presets are non-empty and only use ratios the frontend editor knows', function (ContentType $type) {
+    $known = ['9:16', '2:3', '3:4', '4:5', '1:1', '4:3', '1.91:1', '16:9', '2:1'];
+
+    expect($type->cropPresets())->not->toBeEmpty()
+        ->and(array_diff($type->cropPresets(), $known))->toBe([])
+        ->and($type->cropPresets())->toBe(array_values(array_unique($type->cropPresets())));
+})->with(ContentType::cases());
+
+test('media rules carry the documented pixel limits and the platform label', function () {
+    expect(ContentType::GoogleBusinessPost->mediaRules())->toMatchArray([
+        'platform_label' => 'Google Business Profile',
+        'image_min_width' => 250,
+        'image_min_height' => 250,
+        'image_max_width' => null,
+        'image_max_height' => null,
+    ]);
+
+    expect(ContentType::XPost->imageDimensionBounds())->toBeNull()
+        ->and(ContentType::XPost->mediaRules()['image_max_width'])->toBeNull();
+});
+
+test('threads and telegram carry their documented hard aspect ratio limits for still images only', function () {
+    expect(ContentType::ThreadsPost->aspectRatioBounds(MediaType::Image))->toBe(['min' => 0.1, 'max' => 10.0])
+        ->and(ContentType::TelegramPost->aspectRatioBounds(MediaType::Image))->toBe(['min' => 0.05, 'max' => 20.0])
+        ->and(ContentType::TelegramPost->aspectRatioBounds(MediaType::Image, isGif: true))->toBeNull()
+        ->and(ContentType::ThreadsPost->aspectRatioBounds(MediaType::Video))->toBeNull()
+        ->and(ContentType::XPost->aspectRatioBounds(MediaType::Image))->toBeNull();
+});
+
+test('video aspect ratio bounds are the ranges each network documents as accepted', function (ContentType $type, ?array $bounds) {
+    expect($type->aspectRatioBounds(MediaType::Video))->toBe($bounds);
+})->with([
+    'instagram feed video (published as a reel)' => [ContentType::InstagramFeed, ['min' => 0.01, 'max' => 10.0]],
+    'instagram reel' => [ContentType::InstagramReel, ['min' => 0.01, 'max' => 10.0]],
+    'instagram story' => [ContentType::InstagramStory, ['min' => 0.1, 'max' => 10.0]],
+    'facebook reel' => [ContentType::FacebookReel, ['min' => 0.5, 'max' => 0.6]],
+    'facebook story' => [ContentType::FacebookStory, ['min' => 0.5, 'max' => 0.6]],
+    'youtube short' => [ContentType::YouTubeShort, null],
+    'tiktok video' => [ContentType::TikTokVideo, null],
+    'pinterest video pin' => [ContentType::PinterestVideoPin, null],
+    'threads' => [ContentType::ThreadsPost, null],
+    'linkedin' => [ContentType::LinkedInPost, null],
+    'x' => [ContentType::XPost, null],
+    'bluesky' => [ContentType::BlueskyPost, null],
+]);

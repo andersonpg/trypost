@@ -24,30 +24,28 @@ return [
 
     'legal' => '계속 진행하면 <a href=":terms_url" target="_blank">서비스 약관</a> 및 <a href=":privacy_url" target="_blank">개인정보 처리방침</a>에 동의하는 것입니다.',
 
-    'slides' => [
-        'calendar' => [
-            'title' => '비주얼 캘린더',
-            'description' => '직관적인 드래그 앤 드롭 캘린더로 모든 소셜 계정의 콘텐츠를 계획하고 예약하세요.',
+    'reviews' => [
+        'eyebrow' => 'G2에서 5/5',
+        'heading' => '매일 게시하는 사람들의 선택',
+        'paulo_dantas' => [
+            'role' => '창업자, chatadv.com.br',
+            'quote' => '모든 소셜 네트워크에 콘텐츠를 만들고 정리하고 배포하는 과정이 단순합니다. MCP 덕분에 Claude나 ChatGPT처럼 원하는 AI로 콘텐츠를 만들고 바로 예약할 수 있습니다.',
         ],
-        'scheduling' => [
-            'title' => '스마트 예약',
-            'description' => 'LinkedIn, X, Instagram, TikTok, YouTube 등 여러 채널의 게시물을 한 곳에서 예약하세요.',
+        'diego' => [
+            'role' => 'CEO, Globalfy.com',
+            'quote' => 'TryPost는 정말 쓰기 쉽습니다. Claude에서 바로 게시물을 만들고 MCP로 발행하거나 예약할 수 있습니다. 설정은 5분 만에 끝났습니다.',
         ],
-        'media' => [
-            'title' => '리치 미디어',
-            'description' => '이미지, 캐러셀, 스토리, 릴스를 게시하세요. 각 플랫폼에 맞는 형식이 자동으로 적용됩니다.',
+        'luiz' => [
+            'role' => '콘텐츠 크리에이터',
+            'quote' => 'AI 도구와 에이전트를 연결하고 9개 소셜 미디어에 게시물을 몇 분 만에 예약할 수 있어서 정말 좋습니다.',
         ],
-        'video' => [
-            'title' => '동영상 게시',
-            'description' => '동영상을 한 번 업로드하여 TikTok, YouTube Shorts, Instagram Reels, Facebook Reels에 게시하세요.',
+        'pedro' => [
+            'role' => '창업자, templated.io',
+            'quote' => '사용하고 연동하기가 정말 쉽습니다. MCP 덕분에 소셜 계정을 연결할 때만 화면을 열면 됩니다.',
         ],
-        'team' => [
-            'title' => '팀 워크스페이스',
-            'description' => '팀을 초대하고 역할을 지정하며 별도의 워크스페이스에서 여러 브랜드를 관리하세요.',
-        ],
-        'signatures' => [
-            'title' => '서명',
-            'description' => '재사용 가능한 서명(해시태그, 링크, 맺음말)을 저장하고 클릭 한 번으로 게시물에 추가하세요.',
+        'paulo_castellano' => [
+            'role' => '창업자, changelogfy.com',
+            'quote' => 'MCP 연동이 정말 마음에 듭니다. Claude나 ChatGPT에서 모든 소셜 미디어 계정을 관리할 수 있습니다.',
         ],
     ],
 
@@ -60,8 +58,7 @@ return [
     'github_email_unavailable' => 'GitHub에서 이메일을 가져올 수 없습니다. GitHub 이메일을 공개로 설정하거나 이메일 권한을 부여한 후 다시 시도하세요.',
 
     'login' => [
-        'title' => '계정에 로그인',
-        'description' => '로그인하려면 아래에 이메일과 비밀번호를 입력하세요',
+        'title' => 'TryPost에 로그인',
         'page_title' => '로그인',
         'email' => '이메일 주소',
         'password' => '비밀번호',
@@ -75,10 +72,8 @@ return [
     ],
 
     'register' => [
-        'title' => '모든 소셜 캘린더를 한 곳에서',
-        'description' => '계정을 만들고 모든 네트워크에 게시물 예약을 시작하세요.',
+        'title' => 'TryPost 계정 만들기',
         'page_title' => '회원가입',
-        'signup_with_email' => '이메일로 가입하기',
         'name' => '이름',
         'name_placeholder' => '전체 이름',
         'email' => '이메일 주소',
@@ -88,6 +83,12 @@ return [
         'submit' => '계정 만들기',
         'has_account' => '이미 계정이 있으신가요?',
         'log_in' => '로그인',
+        'password_requirements' => [
+            'min' => ':count자 이상',
+            'mixed_case' => '대문자와 소문자',
+            'number' => '숫자 1개 이상',
+            'symbol' => '기호 1개 이상',
+        ],
     ],
 
     'forgot_password' => [

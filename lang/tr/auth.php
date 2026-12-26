@@ -26,30 +26,28 @@ return [
 
     'legal' => 'Devam ederek <a href=":terms_url" target="_blank">Hizmet Şartları</a> ve <a href=":privacy_url" target="_blank">Gizlilik Politikası</a>\'nı kabul etmiş olursunuz.',
 
-    'slides' => [
-        'calendar' => [
-            'title' => 'Görsel Takvim',
-            'description' => 'Tüm sosyal hesaplarınızda içeriklerinizi sezgisel bir sürükle-bırak takvimiyle planlayın ve zamanlayın.',
+    'reviews' => [
+        'eyebrow' => 'G2\'de 5/5',
+        'heading' => 'Her gün paylaşanların favorisi',
+        'paulo_dantas' => [
+            'role' => 'Kurucu, chatadv.com.br',
+            'quote' => 'İçeriği tüm sosyal ağlar için oluşturmanın, düzenlemenin ve dağıtmanın basitliği. MCP ile içerik üretmek ve oradan planlamak için Claude ya da ChatGPT gibi istediğimiz yapay zekâyı kullanabiliyoruz.',
         ],
-        'scheduling' => [
-            'title' => 'Akıllı Zamanlama',
-            'description' => 'LinkedIn, X, Instagram, TikTok, YouTube ve daha fazlasında gönderileri tek bir yerden zamanlayın.',
+        'diego' => [
+            'role' => 'CEO, Globalfy.com',
+            'quote' => 'TryPost\'un ne kadar kolay olduğunu seviyorum. Gönderiyi doğrudan Claude içinde hazırlayıp MCP ile yayımlıyor ve ileri bir tarihe planlıyorum. Kurulumu beş dakika sürdü.',
         ],
-        'media' => [
-            'title' => 'Zengin Medya',
-            'description' => 'Görseller, karuseller, hikayeler ve reels paylaşın. Her platform doğru formatı otomatik olarak alır.',
+        'luiz' => [
+            'role' => 'İçerik üreticisi',
+            'quote' => 'Yapay zekâ araçlarımı ve ajanlarımı bağlamanın ve gönderilerimi 9 sosyal medya platformunda birkaç dakikada planlamanın ne kadar kolay olduğunu çok seviyorum.',
         ],
-        'video' => [
-            'title' => 'Video Yayınlama',
-            'description' => 'Videoları bir kez yükleyin; TikTok, YouTube Shorts, Instagram Reels ve Facebook Reels\'de yayınlayın.',
+        'pedro' => [
+            'role' => 'Kurucu, templated.io',
+            'quote' => 'Kullanması ve entegre etmesi gerçekten kolay. MCP sayesinde arayüze yalnızca sosyal medya hesaplarını bağlamak için giriyorum.',
         ],
-        'team' => [
-            'title' => 'Ekip Çalışma Alanları',
-            'description' => 'Ekibinizi davet edin, roller atayın ve birden fazla markayı ayrı çalışma alanlarından yönetin.',
-        ],
-        'signatures' => [
-            'title' => 'İmzalar',
-            'description' => 'Yeniden kullanılabilir imzalar (hashtag\'ler, bağlantılar, kapanışlar) kaydedin ve tek tıklamayla gönderilere ekleyin.',
+        'paulo_castellano' => [
+            'role' => 'Kurucu, changelogfy.com',
+            'quote' => 'MCP entegrasyonunu çok seviyorum; tüm sosyal medya hesaplarımı Claude ya da ChatGPT üzerinden yönetmemi sağlıyor.',
         ],
     ],
 
@@ -62,8 +60,7 @@ return [
     'github_email_unavailable' => 'GitHub\'dan e-postanız alınamadı. GitHub e-postanızı herkese açık yapın veya e-posta iznini verin, ardından tekrar deneyin.',
 
     'login' => [
-        'title' => 'Hesabınıza giriş yapın',
-        'description' => 'Giriş yapmak için e-posta ve parolanızı aşağıya girin',
+        'title' => 'TryPost\'a giriş yapın',
         'page_title' => 'Giriş yap',
         'email' => 'E-posta adresi',
         'password' => 'Parola',
@@ -77,10 +74,8 @@ return [
     ],
 
     'register' => [
-        'title' => 'Tüm sosyal takviminiz tek bir yerde',
-        'description' => 'Hesabınızı oluşturun ve her ağda gönderi zamanlamaya başlayın.',
+        'title' => 'TryPost hesabı oluşturun',
         'page_title' => 'Kayıt ol',
-        'signup_with_email' => 'E-posta ile kayıt ol',
         'name' => 'Ad',
         'name_placeholder' => 'Ad soyad',
         'email' => 'E-posta adresi',
@@ -90,6 +85,12 @@ return [
         'submit' => 'Hesap oluştur',
         'has_account' => 'Zaten bir hesabınız var mı?',
         'log_in' => 'Giriş yap',
+        'password_requirements' => [
+            'min' => 'En az :count karakter',
+            'mixed_case' => 'Büyük ve küçük harfler',
+            'number' => 'En az 1 rakam',
+            'symbol' => 'En az 1 sembol',
+        ],
     ],
 
     'forgot_password' => [

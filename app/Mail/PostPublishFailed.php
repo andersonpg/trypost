@@ -6,6 +6,7 @@ namespace App\Mail;
 
 use App\Enums\PostPlatform\Status;
 use App\Models\Post;
+use App\Support\Mail\PostPreview;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
@@ -24,32 +25,31 @@ class PostPublishFailed extends Mailable implements ShouldQueue
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: "Your post failed to publish in {$this->post->workspace->name}",
+            subject: __('mail.post_publish_failed.subject', ['workspace' => $this->post->workspace->name]),
         );
     }
 
     public function content(): Content
     {
-        $failedPlatforms = $this->post->postPlatforms()
+        $postPlatform = $this->post->postPlatforms()
             ->with('socialAccount')
             ->enabled()
-            ->get()
-            ->filter(fn ($pp) => $pp->status === Status::Failed)
-            ->map(fn ($pp) => [
-                'name' => $pp->notificationLabel(),
-                'error' => $pp->error_message,
-            ])
-            ->values()
-            ->all();
+            ->where('status', Status::Failed)
+            ->first();
 
         return new Content(
             view: 'mail.post-publish-failed',
             with: [
-                'title' => 'Your post failed to publish',
-                'previewText' => 'One or more platforms failed to publish your post.',
-                'body' => "Your scheduled post in the {$this->post->workspace->name} workspace failed to publish on one or more platforms.",
-                'failedPlatforms' => $failedPlatforms,
-                'url' => route('app.posts.edit', $this->post),
+                'title' => __('mail.post_publish_failed.title'),
+                'previewText' => __('mail.post_publish_failed.preview'),
+                'workspaceName' => $this->post->workspace->name,
+                'publication' => $postPlatform ? [
+                    'accountName' => $postPlatform->display_name,
+                    'platform' => $postPlatform->platform,
+                    'error' => $postPlatform->error_message,
+                ] : null,
+                'postPreview' => PostPreview::from($this->post),
+                'url' => route('app.posts.index', ['tab' => 'sent', 'post' => $this->post->id]),
             ],
         );
     }

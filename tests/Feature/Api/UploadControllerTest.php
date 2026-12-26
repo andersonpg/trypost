@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Enums\UserWorkspace\Role;
 use App\Models\Media;
 use App\Models\User;
 use App\Models\Workspace;
@@ -19,7 +18,7 @@ beforeEach(function () {
 
     $this->user = User::factory()->create();
     $this->workspace = Workspace::factory()->create(['user_id' => $this->user->id]);
-    $this->workspace->members()->attach($this->user->id, ['role' => Role::Member->value]);
+    $this->workspace->members()->attach($this->user->id, membershipPivot('member'));
 });
 
 function signedUploadUrl(Workspace $ws, string $token, ?int $expiresInMinutes = 15): string
@@ -175,6 +174,16 @@ test('stores a video upload via the streaming path', function () {
     expect($media)->not->toBeNull()
         ->and($media->type->value)->toBe('video')
         ->and(Storage::exists($media->path))->toBeTrue();
+});
+
+test('stores the duration read from the video file on the signed upload path', function () {
+    $token = (string) Str::uuid();
+    $file = UploadedFile::fake()->createWithContent('clip.mp4', file_get_contents(base_path('tests/fixtures/sample.mp4')));
+    $file->mimeTypeToReport = 'video/mp4';
+
+    $this->post(signedUploadUrl($this->workspace, $token), ['media' => $file])->assertCreated();
+
+    expect(Media::where('upload_token', $token)->sole()->meta)->toEqual(['duration' => 1.0]);
 });
 
 test('releases the upload token when media persistence fails', function () {

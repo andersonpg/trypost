@@ -3,17 +3,15 @@
 declare(strict_types=1);
 
 return [
+    'beta' => 'Βήτα',
 
     'back' => 'Πίσω',
 
-    'beta' => 'Βήτα',
-
     'confirm_modal' => [
-        'cannot_be_undone' => 'Αυτό δεν μπορεί να αναιρεθεί.',
         'type' => 'Πληκτρολογήστε',
         'to_confirm' => 'για επιβεβαίωση.',
         'copy_to_clipboard' => 'Αντιγραφή στο πρόχειρο',
-        'delete_keyword' => 'διαγραφή',
+        'delete_keyword' => 'ΔΙΑΓΡΑΦΗ',
     ],
 
     'photo_upload' => [
@@ -60,11 +58,25 @@ return [
     'cancel' => 'Ακύρωση',
     'clear' => 'Καθαρισμός',
     'close' => 'Κλείσιμο',
+    'more' => 'Περισσότερα',
+    'play' => 'Αναπαραγωγή',
+    'loading' => 'Φόρτωση...',
     'loading_more' => 'Φόρτωση περισσότερων...',
 
     'actions' => [
         'copy' => 'Αντιγραφή',
         'copied' => 'Αντιγράφηκε',
         'copy_failed' => 'Αποτυχία αντιγραφής στο πρόχειρο',
+    ],
+
+    'media_lightbox' => [
+        'title' => 'Προεπισκόπηση πολυμέσων',
+        'previous' => 'Προηγούμενο',
+        'next' => 'Επόμενο',
+        'zoom_in' => 'Μεγέθυνση',
+        'zoom_out' => 'Σμίκρυνση',
+        'counter' => ':current / :total',
+        'go_to' => 'Εμφάνιση στοιχείου :number',
+        'open' => 'Άνοιγμα προεπισκόπησης',
     ],
 ];

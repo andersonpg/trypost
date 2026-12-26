@@ -24,30 +24,28 @@ return [
 
     'legal' => 'By continuing, you agree to our <a href=":terms_url" target="_blank">Terms of Service</a> and <a href=":privacy_url" target="_blank">Privacy Policy</a>.',
 
-    'slides' => [
-        'calendar' => [
-            'title' => 'Visual Calendar',
-            'description' => 'Plan and schedule your content with an intuitive drag-and-drop calendar across all your social accounts.',
+    'reviews' => [
+        'eyebrow' => '5/5 on G2',
+        'heading' => 'Loved by people who publish every day',
+        'paulo_dantas' => [
+            'role' => 'Founder, chatadv.com.br',
+            'quote' => 'The simplicity of creating, organizing and distributing content across every social network. With MCP, we can use the AI we prefer, like Claude or ChatGPT, to create content and schedule it from there.',
         ],
-        'scheduling' => [
-            'title' => 'Smart Scheduling',
-            'description' => 'Schedule posts across LinkedIn, X, Instagram, TikTok, YouTube, and more — all from one place.',
+        'diego' => [
+            'role' => 'CEO, Globalfy.com',
+            'quote' => 'I like how easy TryPost is to use. I can create a post directly in Claude, then use the MCP to publish it and schedule it for the future. I set it up in five minutes.',
         ],
-        'media' => [
-            'title' => 'Rich Media',
-            'description' => 'Publish images, carousels, stories, and reels. Each platform gets the right format automatically.',
+        'luiz' => [
+            'role' => 'Content Creator',
+            'quote' => 'I really love how easy it is to connect my AI tools and agents and schedule my posts across 9 social media platforms in just a few minutes.',
         ],
-        'video' => [
-            'title' => 'Video Publishing',
-            'description' => 'Upload videos once and publish to TikTok, YouTube Shorts, Instagram Reels, and Facebook Reels.',
+        'pedro' => [
+            'role' => 'Founder, templated.io',
+            'quote' => 'Really easy to use and integrate. With the MCP I only need the interface to connect the social media accounts.',
         ],
-        'team' => [
-            'title' => 'Team Workspaces',
-            'description' => 'Invite your team, assign roles, and manage multiple brands from separate workspaces.',
-        ],
-        'signatures' => [
-            'title' => 'Signatures',
-            'description' => 'Save reusable signatures (hashtags, links, signoffs) and append them to posts with one click.',
+        'paulo_castellano' => [
+            'role' => 'Founder, changelogfy.com',
+            'quote' => 'I really love the MCP integration because it lets me organize all my social media accounts from Claude or ChatGPT.',
         ],
     ],
 
@@ -60,8 +58,7 @@ return [
     'github_email_unavailable' => 'Unable to retrieve your email from GitHub. Make your GitHub email public or grant the email scope, then try again.',
 
     'login' => [
-        'title' => 'Log in to your account',
-        'description' => 'Enter your email and password below to log in',
+        'title' => 'Log in to TryPost',
         'page_title' => 'Log in',
         'email' => 'Email address',
         'password' => 'Password',
@@ -75,10 +72,8 @@ return [
     ],
 
     'register' => [
-        'title' => 'Your whole social calendar, in one place',
-        'description' => 'Create your account and start scheduling posts across every network.',
+        'title' => 'Create a TryPost account',
         'page_title' => 'Register',
-        'signup_with_email' => 'Sign up with email',
         'name' => 'Name',
         'name_placeholder' => 'Full name',
         'email' => 'Email address',
@@ -88,6 +83,12 @@ return [
         'submit' => 'Create account',
         'has_account' => 'Already have an account?',
         'log_in' => 'Log in',
+        'password_requirements' => [
+            'min' => 'At least :count characters',
+            'mixed_case' => 'Upper and lowercase letters',
+            'number' => 'At least 1 number',
+            'symbol' => 'At least 1 symbol',
+        ],
     ],
 
     'forgot_password' => [

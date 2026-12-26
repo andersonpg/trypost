@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace App\Enums\SocialAccount;
 
 use App\Enums\Media\Type as MediaType;
+use App\Enums\TikTok\PrivacyLevel;
+use App\Enums\YouTube\Category;
+use App\Support\Hashtags;
+use Illuminate\Support\Str;
 
 enum Platform: string
 {
@@ -22,13 +26,8 @@ enum Platform: string
     case Mastodon = 'mastodon';
     case Telegram = 'telegram';
     case Discord = 'discord';
+    case GoogleBusiness = 'google_business';
 
-    /**
-     * The social network this platform belongs to. Variants that represent the
-     * same network (LinkedIn profile vs. company page, Instagram standalone vs.
-     * Facebook-linked) collapse to one key so a workspace may connect only one
-     * account per network.
-     */
     public function network(): string
     {
         return match ($this) {
@@ -38,10 +37,39 @@ enum Platform: string
         };
     }
 
+    /** Whether the network lays published posts out as a profile grid TryPost can approximate. */
+    public function hasProfileGrid(): bool
+    {
+        return $this->network() === self::Instagram->network();
+    }
+
+    public function isIncludedInAnalytics(): bool
+    {
+        return match ($this) {
+            self::LinkedIn, self::LinkedInPage, self::Telegram,
+            self::Discord, self::GoogleBusiness => false,
+            default => true,
+        };
+    }
+
+    public function reportsPublicationFollows(): bool
+    {
+        return match ($this) {
+            self::Instagram, self::InstagramFacebook => true,
+            default => false,
+        };
+    }
+
+    /** @return list<string> */
+    public static function analyticsValues(): array
+    {
+        return array_values(array_map(
+            fn (self $platform): string => $platform->value,
+            array_filter(self::cases(), fn (self $platform): bool => $platform->isIncludedInAnalytics()),
+        ));
+    }
+
     /**
-     * All platform values that share this platform's network, used to enforce
-     * the one-account-per-network rule across variants.
-     *
      * @return array<int, string>
      */
     public function networkPlatformValues(): array
@@ -69,6 +97,19 @@ enum Platform: string
             self::Mastodon => 'Mastodon',
             self::Telegram => 'Telegram',
             self::Discord => 'Discord',
+            self::GoogleBusiness => 'Google Business Profile',
+        };
+    }
+
+    /** What one connected identity of this platform is, as the connect confirmation page names it. */
+    public function identityType(): IdentityType
+    {
+        return match ($this) {
+            self::LinkedInPage, self::Facebook => IdentityType::Page,
+            self::YouTube, self::Telegram => IdentityType::Channel,
+            self::GoogleBusiness => IdentityType::Location,
+            self::Discord => IdentityType::Server,
+            default => IdentityType::Profile,
         };
     }
 
@@ -88,6 +129,7 @@ enum Platform: string
             self::Mastodon => '#6364FF',
             self::Telegram => '#26A5E4',
             self::Discord => '#5865F2',
+            self::GoogleBusiness => '#4285F4',
         };
     }
 
@@ -96,7 +138,7 @@ enum Platform: string
         return match ($this) {
             self::LinkedIn, self::LinkedInPage => [MediaType::Image, MediaType::Video, MediaType::Document],
             self::X => [MediaType::Image, MediaType::Video],
-            self::TikTok => [MediaType::Video],
+            self::TikTok => [MediaType::Image, MediaType::Video],
             self::YouTube => [MediaType::Video],
             self::Facebook => [MediaType::Image, MediaType::Video],
             self::Instagram, self::InstagramFacebook => [MediaType::Image, MediaType::Video],
@@ -106,6 +148,7 @@ enum Platform: string
             self::Mastodon => [MediaType::Image, MediaType::Video],
             self::Telegram => [MediaType::Image, MediaType::Video],
             self::Discord => [MediaType::Image, MediaType::Video],
+            self::GoogleBusiness => [MediaType::Image],
         };
     }
 
@@ -124,6 +167,7 @@ enum Platform: string
             self::Mastodon => 4,
             self::Telegram => 10,
             self::Discord => 10,
+            self::GoogleBusiness => 1,
         };
     }
 
@@ -147,7 +191,7 @@ enum Platform: string
             self::Threads => 1000,
             self::Pinterest => 500,
             self::Discord => 1024,
-            self::TikTok, self::YouTube, self::Telegram => null,
+            self::TikTok, self::YouTube, self::Telegram, self::GoogleBusiness => null,
         };
     }
 
@@ -165,15 +209,14 @@ enum Platform: string
      * means the post can't be published. Values are the documented API maxes:
      *
      *  - LinkedIn UGC: 3000 (`commentary` field)
-     *  - X standard tweet: 280 (X Premium accepts 25K — ignored, conservative)
+     *  - X standard post: 280; an account with long posts gets 25000 through
+     *    `SocialAccount::maxContentLength()`
      *  - TikTok caption: 2200
-     *  - YouTube Shorts: title=100, description=5000. We feed `content` to both
-     *    (publisher derives title from the first line via `buildTitle`), and
-     *    Shorts UX only shows ~100 chars before "more" — capping at 100 keeps
-     *    posts appropriate for the format.
+     *  - YouTube Shorts: content is the video description, 5000 (also capped at
+     *    5000 UTF-8 bytes by `YouTubeDescription`). The title is meta.title, or
+     *    `YouTubeMetadata::title()` derives it from the first line of content.
      *  - Facebook text status: 10000 (API allows 63206; we cap below
-     *    that — 63k-char posts are unrealistic and emoji-heavy content
-     *    risks overflowing the TEXT column's 65535-byte ceiling)
+     *    that — 63k-char posts are unrealistic)
      *  - Instagram feed caption: 2200
      *  - Threads: 500
      *  - Pinterest pin description: 800 (title is 100, not modeled here)
@@ -181,6 +224,7 @@ enum Platform: string
      *  - Mastodon: 500 default; instances may be higher (we stay conservative)
      *  - Telegram: 4096 for a text message (media captions are capped at 1024,
      *    handled in the publisher by sending long text as its own message)
+     *  - Google Business Profile Local Post `summary`: 1500
      */
     public function maxContentLength(): int
     {
@@ -188,7 +232,7 @@ enum Platform: string
             self::LinkedIn, self::LinkedInPage => 3000,
             self::X => 280,
             self::TikTok => 2200,
-            self::YouTube => 100,
+            self::YouTube => 5000,
             self::Facebook => 10000,
             self::Instagram, self::InstagramFacebook => 2200,
             self::Threads => 500,
@@ -197,6 +241,7 @@ enum Platform: string
             self::Mastodon => 500,
             self::Telegram => 4096,
             self::Discord => 2000,
+            self::GoogleBusiness => 1500,
         };
     }
 
@@ -206,9 +251,40 @@ enum Platform: string
      * length checks — used both at schedule-validation time and at publish
      * time itself so the two paths can never drift apart.
      */
-    public function contentOverflow(string $content): int
+    public function contentOverflow(string $content, int $reserved = 0): int
     {
-        return max(0, mb_strlen($content) - $this->maxContentLength());
+        return max(0, mb_strlen($content) + $reserved - $this->maxContentLength());
+    }
+
+    /**
+     * Characters a network counts against the post limit besides its text:
+     * Mastodon counts the content warning.
+     *
+     * @param  array<string, mixed>|null  $meta
+     */
+    public function reservedLength(?array $meta): int
+    {
+        $warning = data_get($meta, 'spoiler_text');
+
+        return $this === self::Mastodon && is_string($warning) ? mb_strlen(Str::trim($warning)) : 0;
+    }
+
+    /**
+     * Hashtags the network accepts per post, or null when it sets no cap we enforce.
+     */
+    public function maxHashtags(): ?int
+    {
+        return match ($this) {
+            self::Instagram, self::InstagramFacebook => 5,
+            default => null,
+        };
+    }
+
+    public function hashtagOverflow(string $content): int
+    {
+        $limit = $this->maxHashtags();
+
+        return $limit === null ? 0 : max(0, Hashtags::count($content) - $limit);
     }
 
     /**
@@ -235,13 +311,16 @@ enum Platform: string
             self::Pinterest => 200,
             // TikTok caption — the video carries the story
             self::TikTok => 150,
-            // YouTube Shorts — fits within the 100-char title (with " #Shorts"
-            // suffix taking 8 chars) so the same string works as title + desc
-            self::YouTube => 80,
+            // YouTube Shorts — the content is the description; the first lines
+            // show under the video, so keep it short
+            self::YouTube => 300,
             // Telegram channel posts — short announcements read best
             self::Telegram => 400,
             // Discord — conversational community posts read best when concise
             self::Discord => 280,
+            // Google Business Profile — image does most of the work, keep the
+            // summary tight and scannable
+            self::GoogleBusiness => 300,
         };
     }
 
@@ -265,7 +344,17 @@ enum Platform: string
             self::Mastodon => ['write:statuses'],
             self::Telegram => [],
             self::Discord => [],
+            self::GoogleBusiness => ['https://www.googleapis.com/auth/business.manage'],
         };
+    }
+
+    /**
+     * Whether a repurpose may publish to this platform. A repurpose always
+     * carries a video, so a platform whose posts cannot carry one never can.
+     */
+    public function acceptsRepurposeDestination(): bool
+    {
+        return $this !== self::GoogleBusiness;
     }
 
     public function supportsTextOnly(): bool
@@ -283,6 +372,7 @@ enum Platform: string
             self::Mastodon => true,
             self::Telegram => true,
             self::Discord => true,
+            self::GoogleBusiness => true,
         };
     }
 
@@ -324,7 +414,7 @@ enum Platform: string
         return match ($this) {
             self::LinkedIn, self::LinkedInPage, self::X, self::Bluesky,
             self::YouTube, self::TikTok, self::Pinterest,
-            self::Threads, self::Instagram => true,
+            self::Threads, self::Instagram, self::GoogleBusiness => true,
             default => false,
         };
     }
@@ -352,6 +442,7 @@ enum Platform: string
      *
      *  - X: a 2-hour access token.
      *  - Instagram / Threads: Meta's 60-day long-lived token.
+     *  - Google Business Profile: standard Google OAuth2 1-hour access token.
      *
      * Networks that always return expires_in (LinkedIn, TikTok, YouTube,
      * Pinterest), whose refresh sets a fixed lifetime directly (Bluesky), or
@@ -362,6 +453,7 @@ enum Platform: string
     {
         return match ($this) {
             self::X => 7200,
+            self::GoogleBusiness => 3600,
             self::Instagram, self::Threads => 5184000,
             default => null,
         };
@@ -419,6 +511,7 @@ enum Platform: string
                 self::Mastodon => 'MASTODON_ENABLED',
                 self::Telegram => 'TELEGRAM_ENABLED',
                 self::Discord => 'DISCORD_ENABLED',
+                self::GoogleBusiness => 'GOOGLE_BUSINESS_ENABLED',
             }, true),
         );
     }
@@ -455,13 +548,7 @@ enum Platform: string
     }
 
     /**
-     * Connectable platforms shaped for Inertia account/onboarding grids.
-     * Sorted alphabetically by label (ASC, case-insensitive).
-     *
-     * Instagram includes `connect_methods` so the connect dialog only lists
-     * OAuth entry points that are actually enabled (self-hosters may disable one).
-     *
-     * @return list<array{value: string, label: string, network: string, connect_methods?: list<string>}>
+     * @return list<array{value: string, label: string, network: string, analytics: bool, text_only: bool, media_types: list<string>, connect_methods?: list<string>}>
      */
     public static function connectableOptions(): array
     {
@@ -473,6 +560,9 @@ enum Platform: string
                     'value' => $platform->value,
                     'label' => $platform->label(),
                     'network' => $platform->network(),
+                    'analytics' => $platform->isIncludedInAnalytics(),
+                    'text_only' => $platform->supportsTextOnly(),
+                    'media_types' => array_map(fn (MediaType $type): string => $type->value, $platform->allowedMediaTypes()),
                 ];
 
                 if ($platform === self::Instagram) {
@@ -495,16 +585,56 @@ enum Platform: string
     {
         return match ($this) {
             self::TikTok => [
-                'privacyLevelOptions' => [
-                    'PUBLIC_TO_EVERYONE',
-                    'MUTUAL_FOLLOW_FRIENDS',
-                    'FOLLOWER_OF_CREATOR',
-                    'SELF_ONLY',
-                ],
+                'privacyLevelOptions' => PrivacyLevel::values(),
                 'musicUsageConfirmationUrl' => 'https://www.tiktok.com/legal/page/global/music-usage-confirmation/en',
                 'brandedContentPolicyUrl' => 'https://www.tiktok.com/legal/page/global/bc-policy/en',
             ],
+            self::YouTube => [
+                'categoryOptions' => Category::options(),
+                'defaultCategoryId' => Category::DEFAULT->value,
+            ],
             default => [],
         };
+    }
+
+    /**
+     * Recommended posting windows for this network, best first, as [day, hour]
+     * pairs (day 0 = Sunday, local to the channel time zone). Built from a
+     * ranked day order and four ranked hours, rotated so the first week does not
+     * repeat one hour: block r (0..3) gives every day one window at
+     * hours[(r + dayRank) % 4]. Day and hour rankings follow the published
+     * "best time to post" industry studies
+     * (2024-2025 editions) for each network.
+     *
+     * @return list<array{0: int, 1: int}>
+     */
+    public function recommendedPostingWindows(): array
+    {
+        [$days, $hours] = match ($this->network()) {
+            'linkedin' => [[2, 3, 4, 1, 5, 6, 0], [8, 12, 10, 17]],
+            'x' => [[2, 3, 4, 1, 5, 6, 0], [9, 12, 15, 18]],
+            'instagram' => [[2, 3, 4, 1, 5, 6, 0], [11, 19, 13, 9]],
+            'facebook' => [[2, 3, 4, 1, 5, 6, 0], [9, 13, 11, 15]],
+            'threads' => [[2, 3, 4, 1, 5, 6, 0], [9, 12, 18, 20]],
+            'tiktok' => [[2, 4, 5, 3, 1, 6, 0], [19, 12, 16, 21]],
+            'youtube' => [[5, 6, 0, 4, 3, 2, 1], [15, 17, 12, 19]],
+            'pinterest' => [[5, 6, 0, 4, 3, 2, 1], [20, 14, 21, 15]],
+            'bluesky' => [[2, 3, 4, 1, 5, 6, 0], [9, 12, 17, 20]],
+            'mastodon' => [[2, 3, 4, 1, 5, 6, 0], [10, 13, 16, 19]],
+            'telegram' => [[1, 2, 3, 4, 5, 6, 0], [9, 12, 18, 20]],
+            'discord' => [[5, 6, 0, 4, 3, 2, 1], [18, 20, 15, 21]],
+            'google_business' => [[1, 2, 3, 4, 5, 6, 0], [9, 11, 14, 16]],
+            default => [[2, 3, 4, 1, 5, 6, 0], [9, 12, 15, 18]],
+        };
+
+        $windows = [];
+
+        foreach (range(0, 3) as $block) {
+            foreach ($days as $rank => $day) {
+                $windows[] = [$day, $hours[($block + $rank) % 4]];
+            }
+        }
+
+        return $windows;
     }
 }

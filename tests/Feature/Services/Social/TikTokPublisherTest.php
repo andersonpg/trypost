@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\PostPlatform\ContentType;
 use App\Enums\SocialAccount\Platform;
+use App\Enums\TikTok\PrivacyLevel;
 use App\Exceptions\PlatformUnavailableException;
 use App\Exceptions\Social\TikTokPublishException;
 use App\Exceptions\TokenExpiredException;
@@ -88,6 +89,76 @@ test('tiktok publisher can publish video', function () {
     });
 });
 
+test('tiktok publisher keeps the public post id returned as an integer or string', function (int|string $postId) {
+    $this->postPlatform->update(['error_context' => ['tiktok_publish_id' => 'p_pub_url~123']]);
+
+    Http::fake([
+        $this->api.'/post/publish/status/fetch/' => Http::response([
+            'data' => [
+                'status' => 'PUBLISH_COMPLETE',
+                'publicaly_available_post_id' => [$postId],
+            ],
+        ]),
+    ]);
+
+    $result = $this->publisher->publish($this->postPlatform->fresh());
+
+    expect($result['id'])->toBe('7694308097568836885')
+        ->and($result['url'])->toBe('https://www.tiktok.com/@tiktoker/video/7694308097568836885');
+    Http::assertSentCount(1);
+})->with([
+    'integer id' => 7694308097568836885,
+    'string id' => '7694308097568836885',
+]);
+
+test('tiktok publisher persists the public video url when status omits the post id', function (array $statusData) {
+    $this->post->update([
+        'content' => 'Construam produtos globais e faturem em dólar.',
+        'media' => [[
+            'id' => 'test-media-video',
+            'path' => 'media/2026-01/test-video.mp4',
+            'url' => 'https://example.com/media/2026-01/test-video.mp4',
+            'mime_type' => 'video/mp4',
+            'original_filename' => 'test-video.mp4',
+        ]],
+    ]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::PublicToEveryone->value]]);
+
+    Http::fake([
+        $this->api.'/post/publish/video/init/' => Http::response([
+            'data' => ['publish_id' => 'v_pub_url~v2-1.missing-id'],
+        ], 200),
+        $this->api.'/post/publish/status/fetch/' => Http::response([
+            'data' => [
+                'status' => 'PUBLISH_COMPLETE',
+                ...$statusData,
+            ],
+        ], 200),
+        $this->api.'/video/list/*' => Http::response([
+            'data' => [
+                'videos' => [[
+                    'id' => '7682891910226234644',
+                    'title' => 'Construam produtos globais e faturem em dólar.',
+                    'create_time' => now()->getTimestamp(),
+                ]],
+                'has_more' => false,
+            ],
+            'error' => ['code' => 'ok'],
+        ]),
+    ]);
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('7682891910226234644')
+        ->and($result['url'])->toBe('https://www.tiktok.com/@tiktoker/video/7682891910226234644');
+})->with([
+    'empty list' => [['publicaly_available_post_id' => []]],
+    'missing field' => [[]],
+    'null id' => [['publicaly_available_post_id' => [null]]],
+    'empty id' => [['publicaly_available_post_id' => ['']]],
+    'blank id' => [['publicaly_available_post_id' => ['   ']]],
+]);
+
 test('tiktok publisher does not report success before processing completes', function () {
     $this->post->update([
         'media' => [[
@@ -106,7 +177,10 @@ test('tiktok publisher does not report success before processing completes', fun
 
     expect(fn () => $this->publisher->publish($this->postPlatform))
         ->toThrow(function (PlatformUnavailableException $exception): void {
-            expect($exception->context)->toBe(['tiktok_publish_id' => 'pub_processing'])
+            expect($exception->context)->toBe([
+                'tiktok_publish_id' => 'pub_processing',
+                'tiktok_status' => 'PROCESSING_DOWNLOAD',
+            ])
                 ->and($exception->retryDelaySeconds)->toBe(30)
                 ->and($exception->maxRetries)->toBe(120);
         });
@@ -146,7 +220,7 @@ test('tiktok publisher checkpoints a video publish_id when status fetch reports 
 });
 
 test('tiktok publisher checkpoints a photo publish_id before polling status', function () {
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [[
             'id' => 'test-media-image',
@@ -174,7 +248,7 @@ test('tiktok publisher checkpoints a photo publish_id before polling status', fu
 test('tiktok publisher checkpoints photo derivatives with the publish_id before polling', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [[
             'id' => 'oversized',
@@ -220,7 +294,7 @@ test('tiktok publisher checkpoints photo derivatives with the publish_id before 
 test('tiktok publisher keeps photo derivatives when status fetch reports an expired token', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [[
             'id' => 'oversized',
@@ -289,7 +363,7 @@ test('tiktok publisher keeps photo derivatives when status fetch reports an expi
 test('tiktok publisher prunes photo derivatives when TikTok confirms the publish failed', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [[
             'id' => 'oversized',
@@ -594,7 +668,9 @@ test('tiktok publisher throws TokenExpiredException when refresh_token is reject
 
     Http::fake([
         $this->api.'/oauth/token/' => Http::response([
-            'error' => ['code' => 'invalid_grant', 'message' => 'Refresh token expired'],
+            'error' => 'invalid_grant',
+            'error_description' => 'Refresh token expired',
+            'log_id' => '20261007182924',
         ], 400),
     ]);
 
@@ -677,7 +753,7 @@ test('tiktok publisher returns null url when username missing', function () {
 
 test('tiktok publisher publishes with user-selected privacy level even when creator info query fails', function () {
     // User has explicitly selected SELF_ONLY in meta. creator_info failure must not block publishing.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
 
     $this->post->update([
         'media' => [
@@ -719,8 +795,11 @@ test('tiktok publisher publishes with user-selected privacy level even when crea
         }
         $body = json_decode($request->body(), true);
 
-        return data_get($body, 'post_info.privacy_level') === 'SELF_ONLY';
+        return data_get($body, 'post_info.privacy_level') === PrivacyLevel::SelfOnly->value;
     });
+
+    // A private post never shows up on video/list, so no caption lookup is attempted.
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/video/list/'));
 });
 
 test('tiktok publisher throws exception when publish fails', function () {
@@ -755,7 +834,7 @@ test('tiktok publisher throws exception when publish fails', function () {
 test('tiktok publisher sends meta settings in video publish request', function () {
     $this->postPlatform->update([
         'meta' => [
-            'privacy_level' => 'PUBLIC_TO_EVERYONE',
+            'privacy_level' => PrivacyLevel::PublicToEveryone->value,
             'allow_comments' => true,
             'allow_duet' => false,
             'allow_stitch' => true,
@@ -780,7 +859,7 @@ test('tiktok publisher sends meta settings in video publish request', function (
     Http::fake([
         $this->api.'/post/publish/creator_info/query/' => Http::response([
             'data' => [
-                'privacy_level_options' => ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'],
+                'privacy_level_options' => [PrivacyLevel::PublicToEveryone->value, PrivacyLevel::SelfOnly->value],
             ],
         ], 200),
         $this->api.'/post/publish/video/init/' => Http::response([
@@ -789,6 +868,10 @@ test('tiktok publisher sends meta settings in video publish request', function (
         $this->api.'/post/publish/status/fetch/' => Http::response([
             'data' => ['status' => 'PUBLISH_COMPLETE'],
         ], 200),
+        $this->api.'/video/list/*' => Http::response([
+            'data' => ['videos' => [], 'has_more' => false],
+            'error' => ['code' => 'ok'],
+        ]),
     ]);
 
     $this->publisher->publish($this->postPlatform);
@@ -800,7 +883,7 @@ test('tiktok publisher sends meta settings in video publish request', function (
         $body = json_decode($request->body(), true);
         $postInfo = data_get($body, 'post_info');
 
-        return $postInfo['privacy_level'] === 'PUBLIC_TO_EVERYONE'
+        return $postInfo['privacy_level'] === PrivacyLevel::PublicToEveryone->value
             && $postInfo['disable_comment'] === false
             && $postInfo['disable_duet'] === true
             && $postInfo['disable_stitch'] === false
@@ -813,7 +896,7 @@ test('tiktok publisher sends meta settings in video publish request', function (
 test('tiktok publisher sends auto_add_music for photo posts', function () {
     $this->postPlatform->update([
         'meta' => [
-            'privacy_level' => 'SELF_ONLY',
+            'privacy_level' => PrivacyLevel::SelfOnly->value,
             'allow_comments' => true,
             'auto_add_music' => true,
         ],
@@ -834,7 +917,7 @@ test('tiktok publisher sends auto_add_music for photo posts', function () {
 
     Http::fake([
         $this->api.'/post/publish/creator_info/query/' => Http::response([
-            'data' => ['privacy_level_options' => ['SELF_ONLY']],
+            'data' => ['privacy_level_options' => [PrivacyLevel::SelfOnly->value]],
         ], 200),
         $this->api.'/post/publish/content/init/' => Http::response([
             'data' => ['publish_id' => 'pub_music_123'],
@@ -865,7 +948,7 @@ test('tiktok publisher sends auto_add_music for photo posts', function () {
 test('tiktok publisher does not send auto_add_music for video posts', function () {
     $this->postPlatform->update([
         'meta' => [
-            'privacy_level' => 'SELF_ONLY',
+            'privacy_level' => PrivacyLevel::SelfOnly->value,
             'auto_add_music' => true,
         ],
     ]);
@@ -884,7 +967,7 @@ test('tiktok publisher does not send auto_add_music for video posts', function (
 
     Http::fake([
         $this->api.'/post/publish/creator_info/query/' => Http::response([
-            'data' => ['privacy_level_options' => ['SELF_ONLY']],
+            'data' => ['privacy_level_options' => [PrivacyLevel::SelfOnly->value]],
         ], 200),
         $this->api.'/post/publish/video/init/' => Http::response([
             'data' => ['publish_id' => 'pub_vid_123'],
@@ -909,7 +992,7 @@ test('tiktok publisher does not send auto_add_music for video posts', function (
 
 test('tiktok publisher uses default settings when only privacy_level is set', function () {
     // Only privacy_level is set (required); all other meta keys absent — exercise default toggles.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'PUBLIC_TO_EVERYONE']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::PublicToEveryone->value]]);
 
     $this->post->update([
         'media' => [
@@ -926,7 +1009,7 @@ test('tiktok publisher uses default settings when only privacy_level is set', fu
     Http::fake([
         $this->api.'/post/publish/creator_info/query/' => Http::response([
             'data' => [
-                'privacy_level_options' => ['PUBLIC_TO_EVERYONE', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'],
+                'privacy_level_options' => [PrivacyLevel::PublicToEveryone->value, PrivacyLevel::FollowerOfCreator->value, PrivacyLevel::SelfOnly->value],
             ],
         ], 200),
         $this->api.'/post/publish/video/init/' => Http::response([
@@ -935,6 +1018,10 @@ test('tiktok publisher uses default settings when only privacy_level is set', fu
         $this->api.'/post/publish/status/fetch/' => Http::response([
             'data' => ['status' => 'PUBLISH_COMPLETE'],
         ], 200),
+        $this->api.'/video/list/*' => Http::response([
+            'data' => ['videos' => [], 'has_more' => false],
+            'error' => ['code' => 'ok'],
+        ]),
     ]);
 
     $this->publisher->publish($this->postPlatform);
@@ -948,7 +1035,7 @@ test('tiktok publisher uses default settings when only privacy_level is set', fu
 
         // privacy_level passes through; all interaction toggles default to OFF to match
         // the UI checkbox state (TikTok UX guideline: none should be checked by default).
-        return $postInfo['privacy_level'] === 'PUBLIC_TO_EVERYONE'
+        return $postInfo['privacy_level'] === PrivacyLevel::PublicToEveryone->value
             && $postInfo['disable_comment'] === true
             && $postInfo['disable_duet'] === true
             && $postInfo['disable_stitch'] === true
@@ -970,12 +1057,12 @@ test('tiktok publisher sends video caption in title field, never description', f
         ],
         'content' => 'My video caption',
     ]);
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
 
     Http::fake([
         $this->api.'/post/publish/creator_info/query/' => Http::response([
             'data' => [
-                'privacy_level_options' => ['SELF_ONLY'],
+                'privacy_level_options' => [PrivacyLevel::SelfOnly->value],
             ],
         ], 200),
         $this->api.'/post/publish/video/init/' => Http::response([
@@ -1020,7 +1107,7 @@ test('tiktok publisher throws when meta.privacy_level is missing and user did no
             'data' => [
                 'creator_nickname' => 'test',
                 'creator_username' => 'test',
-                'privacy_level_options' => ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'],
+                'privacy_level_options' => [PrivacyLevel::PublicToEveryone->value, PrivacyLevel::SelfOnly->value],
                 'comment_disabled' => false,
                 'duet_disabled' => false,
                 'stitch_disabled' => false,
@@ -1033,11 +1120,56 @@ test('tiktok publisher throws when meta.privacy_level is missing and user did no
         ->toThrow(TikTokPublishException::class);
 });
 
+test('tiktok publisher throws when meta.privacy_level is not a known option', function () {
+    $this->post->update([
+        'media' => [[
+            'id' => 'test-media-video',
+            'path' => 'media/2026-01/test-video.mp4',
+            'url' => 'https://example.com/media/2026-01/test-video.mp4',
+            'mime_type' => 'video/mp4',
+            'original_filename' => 'test-video.mp4',
+        ]],
+    ]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => 'EVERYONE']]);
+
+    Http::fake();
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(TikTokPublishException::class);
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/post/publish/video/init/'));
+});
+
+test('tiktok publisher throws when self only is combined with branded content', function () {
+    $this->post->update([
+        'media' => [[
+            'id' => 'test-media-video',
+            'path' => 'media/2026-01/test-video.mp4',
+            'url' => 'https://example.com/media/2026-01/test-video.mp4',
+            'mime_type' => 'video/mp4',
+            'original_filename' => 'test-video.mp4',
+        ]],
+    ]);
+    $this->postPlatform->update([
+        'meta' => [
+            'privacy_level' => PrivacyLevel::SelfOnly->value,
+            'brand_content_toggle' => true,
+        ],
+    ]);
+
+    Http::fake();
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(TikTokPublishException::class);
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/post/publish/video/init/'));
+});
+
 test('tiktok publisher resizes an oversized photo and pulls a hosted compliant copy', function () {
     Storage::fake();
 
     // TikTok rejects images wider than 1080px; this one is 1254px wide.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1091,7 +1223,7 @@ test('tiktok publisher resizes an oversized photo and pulls a hosted compliant c
 test('tiktok publisher passes a compliant photo through without hosting a copy', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1134,7 +1266,7 @@ test('tiktok publisher resizes a photo when its dimensions are unknown', functio
     Storage::fake();
 
     // No width/height metadata: fall back to the safe path and host a compliant copy.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1186,7 +1318,7 @@ test('tiktok publisher resizes a photo when its dimensions are unknown', functio
 test('tiktok publisher fails clearly when an oversized photo cannot be downloaded for resizing', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1221,7 +1353,7 @@ test('tiktok publisher resizes only the oversized photos in a mixed carousel', f
     Storage::fake();
 
     // TikTok carousels can carry many images; here one is oversized, one is compliant.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1290,7 +1422,7 @@ test('tiktok publisher resizes only the oversized photos in a mixed carousel', f
 test('tiktok publisher prunes the hosted derivative even when publishing fails', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1332,7 +1464,7 @@ test('tiktok publisher prunes the hosted derivative even when publishing fails',
 test('tiktok publisher still reports success when derivative cleanup throws on the storage disk', function () {
     // The production default disk (r2) is configured to throw on a failed delete.
     // Cleanup must never turn an already-published post into a reported failure.
-    $this->postPlatform->update(['meta' => ['privacy_level' => 'SELF_ONLY']]);
+    $this->postPlatform->update(['meta' => ['privacy_level' => PrivacyLevel::SelfOnly->value]]);
     $this->post->update([
         'media' => [
             [
@@ -1401,3 +1533,30 @@ test('tiktok publisher keeps links intact', function () {
     Http::assertSent(fn ($request) => str_contains($request->url(), '/video/init/')
         && data_get($request->data(), 'post_info.title') === 'New post: https://acme.com/blog');
 });
+
+test('tiktok video sends the chosen cover frame as video_cover_timestamp_ms', function (?int $coverOffsetMs) {
+    $this->post->update([
+        'media' => [[
+            'id' => 'test-media-video',
+            'path' => 'media/2026-01/test-video.mp4',
+            'url' => 'https://example.com/media/2026-01/test-video.mp4',
+            'mime_type' => 'video/mp4',
+            'original_filename' => 'test-video.mp4',
+            'meta' => array_filter(['duration' => 10, 'cover_offset_ms' => $coverOffsetMs], fn (mixed $value): bool => $value !== null),
+        ]],
+    ]);
+
+    Http::fake([
+        "{$this->api}/post/publish/video/init/" => Http::response(['data' => ['publish_id' => 'pub_cover']]),
+        "{$this->api}/post/publish/status/fetch/" => Http::response(['data' => ['status' => 'PUBLISH_COMPLETE', 'publish_id' => 'pub_cover']]),
+    ]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertSent(fn ($request): bool => $request->url() === "{$this->api}/post/publish/video/init/"
+        && data_get($request->data(), 'post_info.video_cover_timestamp_ms') === $coverOffsetMs
+        && array_key_exists('video_cover_timestamp_ms', data_get($request->data(), 'post_info')) === ($coverOffsetMs !== null));
+})->with([
+    'offset of 1.5 s' => [1500],
+    'no offset' => [null],
+]);

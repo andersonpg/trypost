@@ -1,44 +1,32 @@
-import type { ChartConfig } from "."
-import { isClient } from "@vueuse/core"
-import { useId } from "reka-ui"
-import { h, render } from "vue"
+import { h, render, type Component } from 'vue';
 
-// Simple cache using a Map to store serialized object keys
-const cache = new Map<string, string>()
+import { activeLocale } from '@/language';
 
-// Convert object to a consistent string key
-function serializeKey(key: Record<string, any>): string {
-  return JSON.stringify(key, Object.keys(key).sort())
-}
+import type { ChartConfig } from '.';
 
-interface Constructor<P = any> {
-  __isFragment?: never
-  __isTeleport?: never
-  __isSuspense?: never
-  new (...args: any[]): {
-    $props: P
-  }
-}
+export const componentToString = (
+    config: ChartConfig,
+    component: Component,
+    props: Record<string, unknown> = {},
+): ((data: Record<string, unknown>, x?: number | Date) => string) | undefined => {
+    if (typeof document === 'undefined') return undefined;
 
-export function componentToString<P>(config: ChartConfig, component: Constructor<P>, props?: P) {
-  if (!isClient)
-    return
+    const cache = new Map<string, string>();
 
-  // This function will be called once during mount lifecycle
-  const id = useId()
+    return (source, x) => {
+        const data =
+            'data' in source && source.data && typeof source.data === 'object'
+                ? (source.data as Record<string, unknown>)
+                : source;
+        const key = `${activeLocale.value}-${x}-${JSON.stringify(data)}`;
+        const cached = cache.get(key);
+        if (cached) return cached;
 
-  // https://unovis.dev/docs/auxiliary/Crosshair#component-props
-  return (_data: any, x: number | Date) => {
-    const data = "data" in _data ? _data.data : _data
-    const serializedKey = `${id}-${serializeKey(data)}`
-    const cachedContent = cache.get(serializedKey)
-    if (cachedContent)
-      return cachedContent
-
-    const vnode = h<unknown>(component, { ...props, payload: data, config, x })
-    const div = document.createElement("div")
-    render(vnode, div)
-    cache.set(serializedKey, div.innerHTML)
-    return div.innerHTML
-  }
-}
+        const element = document.createElement('div');
+        render(h(component, { ...props, payload: data, config, x }), element);
+        const content = element.innerHTML;
+        render(null, element);
+        cache.set(key, content);
+        return content;
+    };
+};

@@ -1,21 +1,27 @@
 import { InertiaLinkProps } from '@inertiajs/vue3';
 import type { Component } from 'vue';
 
-export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
+import type { ContentTypeMediaRule } from '@/lib/contentTypeMediaRules';
+import type { CropPresetValue } from '@/lib/mediaEditor';
+import type {
+    DefaultPostAction,
+    Theme,
+    TimeFormat,
+    WeekStart,
+} from '@/preferences';
+import type { AuthPlan, Features, PlanOption } from '@/types/plan';
+
+export type { AuthPlan, BillingInterval, Features, PlanOption } from '@/types/plan';
+export type { WelcomeStep } from '@/types/welcome';
 
 export interface Workspace {
     id: string;
     name: string;
     logo_url: string | null;
-    role?: WorkspaceRole | null;
+    is_owner?: boolean;
+    is_admin?: boolean;
+    requires_approval?: boolean;
     [key: string]: unknown;
-}
-
-export interface AuthPlan {
-    id: string;
-    slug: string;
-    name: string;
-    interval: 'monthly' | 'yearly';
 }
 
 export interface AuthAccount {
@@ -26,7 +32,6 @@ export interface AuthAccount {
 
 export interface Auth {
     user: User;
-    role: WorkspaceRole | null;
     currentWorkspace: Workspace | null;
     workspaces: Workspace[];
     account: AuthAccount | null;
@@ -41,13 +46,17 @@ export interface Usage {
     memberCount: number;
     pendingInviteCount: number;
     postCount: number;
-    creditsUsed: number;
 }
 
 export interface FlashData {
     banner?: string;
     bannerStyle?: 'success' | 'danger' | 'info' | 'warning';
+    success?: string;
+    error?: string;
+    warning?: string;
+    info?: string;
     plainToken?: string;
+    createdLabel?: { id: string; name: string; color: string };
     [key: string]: unknown;
 }
 
@@ -60,29 +69,8 @@ export interface NavItem {
     exact?: boolean;
     excludeActive?: string[];
     badge?: string;
-}
-
-export interface OnboardingProgress {
-    completed: number;
-    total: number;
-}
-
-export interface ContentTypeMediaRule {
-    max_files: number;
-    min_files: number | null;
-    accept_images: boolean;
-    accept_videos: boolean;
-    accept_documents: boolean;
-    requires_media: boolean;
-    accepts_gif: boolean;
-    forbids_mixed_media: boolean;
-    max_image_bytes: number | null;
-    max_video_bytes: number | null;
-    max_document_bytes: number | null;
-    max_video_duration_sec: number | null;
-    aspect_ratio_min: number | null;
-    aspect_ratio_max: number | null;
-    auto_fits_image: boolean;
+    count?: number;
+    countTestId?: string;
 }
 
 export interface LegalLinks {
@@ -90,16 +78,41 @@ export interface LegalLinks {
     privacy: string;
 }
 
+export interface CanvaPresetOption {
+    value: string;
+    width: number;
+    height: number;
+    is_default: boolean;
+}
+
+export interface MediaSourceOption {
+    source: 'google_drive' | 'google_photos' | 'canva' | 'unsplash';
+    label: string;
+    config: Record<string, string>;
+    presets?: CanvaPresetOption[];
+}
+
+export interface MediaUploadLimits {
+    max_bytes: { image: number; video: number; document: number };
+    extensions: { image: string[]; video: string[]; document: string[] };
+    upload_retention_hours: number;
+    heic: boolean;
+}
+
 export interface SharedData {
     name: string;
     auth: Auth;
     flash: FlashData;
-    onboardingProgress?: OnboardingProgress | false;
-    sidebarOpen: boolean;
     selfHosted: boolean;
-    allowMultipleSocialAccounts: boolean;
     legal: LegalLinks;
     contentTypeMediaRules?: Record<string, ContentTypeMediaRule>;
+    defaultCropPresets?: CropPresetValue[];
+    features?: Features | null;
+    usage?: Usage | null;
+    plans?: PlanOption[];
+    mediaSources?: { menu: MediaSourceOption[] } | null;
+    referralSources?: string[] | null;
+    mediaUploadLimits?: MediaUploadLimits | null;
     [key: string]: unknown;
 }
 
@@ -114,6 +127,11 @@ export interface User {
     email: string;
     has_photo: boolean;
     photo_url: string | null;
+    timezone: string;
+    theme: Theme;
+    time_format: TimeFormat;
+    week_starts_on: WeekStart;
+    default_post_action: DefaultPostAction;
     email_verified_at: string | null;
     created_at: string;
     updated_at: string;
@@ -128,6 +146,7 @@ export type BreadcrumbItem = {
 export interface PinterestBoard {
     id: string;
     name: string;
+    cover_url?: string | null;
 }
 
 /** Per-account payload from ListPinterestBoards (Inertia + API/MCP). */
@@ -136,24 +155,9 @@ export interface PinterestBoardsPayload {
     truncated: boolean;
 }
 
-export interface ContentLanguageOption {
-    value: string;
-    label: string;
-    englishName?: string;
-}
-
-/**
- * An AI content template, as serialized by PostController::create from an
- * AiContentTemplate. Shared by the post-creation screen and the AI wizard —
- * declaring it in both places is what let them drift apart before.
- */
-export interface AiTemplate {
-    key: string;
+export interface Language {
+    code: string;
     name: string;
-    description: string;
-    preview: string;
-    needs_account: boolean;
-    supported_formats: string[];
-    applies_brand_visuals: boolean;
+    dir: string;
+    flag: string;
 }
-

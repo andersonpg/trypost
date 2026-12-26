@@ -4,13 +4,15 @@ import './echo';
 import { createInertiaApp, router } from '@inertiajs/vue3';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { i18nVue } from 'laravel-vue-i18n';
+import { ConfigProvider } from 'reka-ui';
 import type { DefineComponent } from 'vue';
 import { createApp, h } from 'vue';
 
 import { initializeDataLayer } from './datalayer';
-import dayjs from './dayjs';
+import { bootLocale, i18nConfig, syncLocale, textDirection } from './language';
 import { syncContentTypeMediaRules } from './lib/contentTypeMediaRules';
 import { capturePageview, initializePostHog, syncPostHogContext } from './posthog';
+import { syncPreferences } from './preferences';
 import type { Auth } from './types';
 
 const appName = import.meta.env.VITE_APP_NAME || 'TryPost.it';
@@ -23,11 +25,8 @@ createInertiaApp({
             import.meta.glob<DefineComponent>('./pages/**/*.vue'),
         ),
     setup({ el, App, props, plugin }) {
-        // Get locale from shared Inertia props
-        const locale = (props.initialPage.props as { locale?: string })?.locale || 'en';
-
-        // Set dayjs locale based on user's language
-        dayjs.locale(locale.toLowerCase());
+        const locale = bootLocale(props.initialPage.props);
+        syncPreferences(props.initialPage.props);
 
         const auth = props.initialPage.props.auth as Auth | undefined;
         const flash = props.initialPage.props.flash as
@@ -50,22 +49,40 @@ createInertiaApp({
         syncContentTypeMediaRules(props.initialPage);
         capturePageview();
 
+        // `success`, not `navigate`: switching language answers with `back()`,
+        // which keeps the same URL, so Inertia updates the props without
+        // reporting a navigation.
+        router.on('success', (event) => {
+            syncLocale(event.detail.page.props);
+            syncPreferences(event.detail.page.props);
+        });
+
         router.on('navigate', (event) => {
             syncPostHogContext(event.detail.page);
             syncContentTypeMediaRules(event.detail.page);
             capturePageview();
         });
 
-        createApp({ render: () => h(App, props) })
-            .use(i18nVue, {
-                lang: locale,
-                resolve: async (lang: string) => {
-                    const langs = import.meta.glob('../../lang/*.json');
-                    return await langs[`../../lang/php_${lang}.json`]();
-                },
-            })
-            .use(plugin)
-            .mount(el);
+        let mounted = false;
+
+        const app = createApp({
+            render: () =>
+                h(ConfigProvider, { dir: textDirection.value }, () =>
+                    h(App, props),
+                ),
+        });
+
+        app.use(i18nVue, {
+            ...i18nConfig(locale),
+            onLoad: () => {
+                if (mounted) {
+                    return;
+                }
+
+                mounted = true;
+                app.mount(el);
+            },
+        }).use(plugin);
     },
     progress: {
         color: '#4B5563',

@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Enums\UserWorkspace\Role;
 use App\Models\Account;
 use App\Models\Media;
 use App\Models\User;
@@ -29,7 +28,7 @@ function seedChunkedUploadWorkspace(): void
         'account_id' => test()->account->id,
         'user_id' => test()->user->id,
     ]);
-    test()->workspace->members()->attach(test()->user->id, ['role' => Role::Member->value]);
+    test()->workspace->members()->attach(test()->user->id, membershipPivot('member'));
     test()->user->update(['current_workspace_id' => test()->workspace->id]);
     test()->account->subscriptions()->create([
         'type' => Account::SUBSCRIPTION_NAME,
@@ -44,7 +43,7 @@ function fakeMp4Bytes(): string
     return "\0\0\0\x18ftypmp42\0\0\0\0mp42isom".str_repeat("\0", 64);
 }
 
-function postChunkedAsset(string $fileName, string $content, int $rangeStart = 0, ?int $totalSize = null, ?string $uploadId = null): TestResponse
+function postChunkedAsset(string $fileName, string $content, int $rangeStart = 0, ?int $totalSize = null, ?string $uploadId = null, ?string $duration = null): TestResponse
 {
     $totalSize ??= strlen($content);
     $rangeEnd = $rangeStart + strlen($content) - 1;
@@ -60,9 +59,13 @@ function postChunkedAsset(string $fileName, string $content, int $rangeStart = 0
         $headers['HTTP_X_UPLOAD_ID'] = $uploadId;
     }
 
+    if ($duration !== null) {
+        $headers['HTTP_X_MEDIA_DURATION'] = $duration;
+    }
+
     return test()->actingAs(test()->user)->call(
         'POST',
-        route('app.assets.store-chunked'),
+        route('app.media.store-chunked'),
         [], [], [],
         $headers,
         $content,
@@ -144,6 +147,18 @@ test('chunked cloud uploader uploads parts and completes multipart', function ()
     expect($done['path'])->toStartWith('medias/');
     expect($done['path'])->toEndWith('.mp4');
     expect(Cache::get('chunked-cloud-upload:id-1'))->toBeNull();
+});
+
+test('chunked cloud uploader reads a byte range from the stored object', function () {
+    $client = Mockery::mock(S3Client::class);
+    $client->shouldReceive('getObject')
+        ->once()
+        ->with(['Bucket' => 'test-bucket', 'Key' => 'medias/clip.mp4', 'Range' => 'bytes=40-55'])
+        ->andReturn(new Result(['Body' => 'sixteen bytes!!!']));
+
+    $uploader = new ChunkedCloudUploader(Cache::store(), $client, 'test-bucket', 'r2');
+
+    expect($uploader->readRange('medias/clip.mp4', 40, 16))->toBe('sixteen bytes!!!');
 });
 
 test('chunked cloud uploader rejects undersized non-final parts', function () {
@@ -246,7 +261,7 @@ test('chunked upload stores video on the local disk via assemble path', function
     $response->assertSuccessful();
     $response->assertJson(['done' => true, 'type' => 'video']);
 
-    $media = test()->workspace->getMedia('assets')->first();
+    $media = test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first();
     expect($media->original_filename)->toBe('clip.mp4');
     expect($media->size)->toBe(strlen($content));
     Storage::disk('local')->assertExists($media->path);
@@ -263,7 +278,7 @@ test('chunked upload stores video on the public disk via assemble path', functio
     $response->assertSuccessful();
     $response->assertJson(['done' => true, 'type' => 'video']);
 
-    $media = test()->workspace->getMedia('assets')->first();
+    $media = test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first();
     expect($media->type->value)->toBe('video');
     Storage::disk('public')->assertExists($media->path);
 });
@@ -281,12 +296,12 @@ test('chunked upload on local disk reports progress across multiple chunks', fun
     $mid = postChunkedAsset('clip.mp4', $part1, 0, $total, uploadId: $uploadId);
     $mid->assertSuccessful();
     $mid->assertJson(['done' => false]);
-    expect(test()->workspace->getMedia('assets')->count())->toBe(0);
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->count())->toBe(0);
 
     $done = postChunkedAsset('clip.mp4', $part2, strlen($part1), $total, uploadId: $uploadId);
     $done->assertSuccessful();
     $done->assertJson(['done' => true, 'type' => 'video']);
-    expect(test()->workspace->getMedia('assets')->count())->toBe(1);
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->count())->toBe(1);
 });
 
 test('chunked upload stores image on local disk', function () {
@@ -299,7 +314,122 @@ test('chunked upload stores image on local disk', function () {
 
     $response->assertSuccessful();
     $response->assertJson(['done' => true, 'type' => 'image']);
-    Storage::disk('local')->assertExists(test()->workspace->getMedia('assets')->first()->path);
+    Storage::disk('local')->assertExists(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->path);
+});
+
+// ─── Video duration (server probe, X-Media-Duration fallback) ───
+
+test('chunked upload reads the duration from the assembled file and ignores the browser value', function () {
+    config(['filesystems.default' => 'local']);
+    Storage::fake('local');
+    seedChunkedUploadWorkspace();
+
+    postChunkedAsset('clip.mp4', file_get_contents(base_path('tests/fixtures/sample.mp4')), uploadId: Str::uuid()->toString(), duration: '61.437')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta)->toEqual(['duration' => 1.0]);
+});
+
+test('chunked upload falls back to the browser duration when the file carries none', function () {
+    config(['filesystems.default' => 'local']);
+    Storage::fake('local');
+    seedChunkedUploadWorkspace();
+
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: '61.437')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta)->toEqual(['duration' => 61.44]);
+});
+
+test('chunked upload probes the duration from object storage on the multipart path', function () {
+    config(['filesystems.default' => 's3', 'filesystems.disks.s3.driver' => 's3']);
+    Storage::fake('s3');
+    seedChunkedUploadWorkspace();
+
+    $bytes = file_get_contents(base_path('tests/fixtures/sample.mp4'));
+
+    $fake = Mockery::mock(ChunkedCloudUploader::class);
+    $fake->shouldReceive('shouldUseMultipart')->with('clip.mp4')->andReturn(true);
+    $fake->shouldReceive('receiveChunk')->once()->andReturn([
+        'done' => true, 'progress' => 100, 'path' => 'medias/clip.mp4', 'size' => strlen($bytes), 'mime_type' => 'video/mp4',
+    ]);
+    $fake->shouldReceive('readRange')
+        ->with('medias/clip.mp4', Mockery::type('int'), Mockery::type('int'))
+        ->andReturnUsing(fn (string $key, int $offset, int $length) => substr($bytes, $offset, $length));
+    app()->instance(ChunkedCloudUploader::class, $fake);
+
+    postChunkedAsset('clip.mp4', 'fake-video!!', uploadId: Str::uuid()->toString(), duration: '600')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta)->toEqual(['duration' => 1.0]);
+});
+
+test('chunked upload never probes object storage for a non-video on the multipart path', function () {
+    config(['filesystems.default' => 's3', 'filesystems.disks.s3.driver' => 's3']);
+    Storage::fake('s3');
+    seedChunkedUploadWorkspace();
+
+    $fake = Mockery::mock(ChunkedCloudUploader::class);
+    $fake->shouldReceive('shouldUseMultipart')->with('deck.pdf')->andReturn(true);
+    $fake->shouldReceive('receiveChunk')->once()->andReturn([
+        'done' => true, 'progress' => 100, 'path' => 'medias/deck.pdf', 'size' => 12, 'mime_type' => 'application/pdf',
+    ]);
+    $fake->shouldNotReceive('readRange');
+    app()->instance(ChunkedCloudUploader::class, $fake);
+
+    postChunkedAsset('deck.pdf', '%PDF-1.4 xx', uploadId: Str::uuid()->toString(), duration: '600')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta ?? [])->not->toHaveKey('duration');
+});
+
+test('chunked upload stores no duration when the browser reports zero and the file carries none', function () {
+    config(['filesystems.default' => 'local']);
+    Storage::fake('local');
+    seedChunkedUploadWorkspace();
+
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: '0')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta ?? [])->not->toHaveKey('duration');
+});
+
+test('chunked upload keeps the browser duration when object storage cannot be probed', function () {
+    config(['filesystems.default' => 's3', 'filesystems.disks.s3.driver' => 's3']);
+    Storage::fake('s3');
+    seedChunkedUploadWorkspace();
+
+    $fake = Mockery::mock(ChunkedCloudUploader::class);
+    $fake->shouldReceive('shouldUseMultipart')->with('clip.mp4')->andReturn(true);
+    $fake->shouldReceive('receiveChunk')->once()->andReturn([
+        'done' => true, 'progress' => 100, 'path' => 'medias/clip.mp4', 'size' => 12, 'mime_type' => 'video/mp4',
+    ]);
+    $fake->shouldReceive('readRange')->andThrow(new RuntimeException('range GET failed'));
+    app()->instance(ChunkedCloudUploader::class, $fake);
+
+    postChunkedAsset('clip.mp4', 'fake-video!!', uploadId: Str::uuid()->toString(), duration: '600')->assertSuccessful();
+
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->meta)->toEqual(['duration' => 600.0]);
+});
+
+test('chunked upload ignores the duration header on images and without it stores no duration', function () {
+    config(['filesystems.default' => 'local']);
+    Storage::fake('local');
+    seedChunkedUploadWorkspace();
+
+    postChunkedAsset('photo.png', file_get_contents(__DIR__.'/../fixtures/1x1.png'), uploadId: Str::uuid()->toString(), duration: '12')->assertSuccessful();
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString())->assertSuccessful();
+
+    $byName = test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->get()->keyBy('original_filename');
+    expect($byName['photo.png']->meta)->not->toHaveKey('duration');
+    expect($byName['clip.mp4']->meta ?? [])->not->toHaveKey('duration');
+});
+
+test('chunked upload rejects a non-numeric, negative or absurd duration header', function () {
+    config(['filesystems.default' => 'local']);
+    Storage::fake('local');
+    seedChunkedUploadWorkspace();
+
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: 'abc')->assertUnprocessable();
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: '-1')->assertUnprocessable();
+    // `numeric` accepts `1e999`, which casts to INF and cannot be JSON-encoded into the meta column.
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: '1e999')->assertUnprocessable();
+    postChunkedAsset('clip.mp4', fakeMp4Bytes(), uploadId: Str::uuid()->toString(), duration: '86401')->assertUnprocessable();
 });
 
 // ─── HTTP: object storage ────────────────────────────────────────
@@ -333,7 +463,7 @@ test('chunked upload uses multipart for videos on s3 disks', function (string $d
         'path' => "medias/{$disk}-clip.mp4",
         'type' => 'video',
     ]);
-    expect(test()->workspace->getMedia('assets')->first()->path)->toBe("medias/{$disk}-clip.mp4");
+    expect(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->path)->toBe("medias/{$disk}-clip.mp4");
 })->with(['s3', 'r2', 'spaces']);
 
 test('chunked upload on s3 still assembles images without multipart', function () {
@@ -354,7 +484,7 @@ test('chunked upload on s3 still assembles images without multipart', function (
 
     $response->assertSuccessful();
     $response->assertJson(['done' => true, 'type' => 'image']);
-    Storage::disk('s3')->assertExists(test()->workspace->getMedia('assets')->first()->path);
+    Storage::disk('s3')->assertExists(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->path);
 });
 
 test('chunked upload on local never calls multipart receiveChunk for videos', function () {
@@ -371,7 +501,7 @@ test('chunked upload on local never calls multipart receiveChunk for videos', fu
 
     $response->assertSuccessful();
     $response->assertJson(['done' => true, 'type' => 'video']);
-    Storage::disk('local')->assertExists(test()->workspace->getMedia('assets')->first()->path);
+    Storage::disk('local')->assertExists(test()->workspace->getMedia(Media::COLLECTION_UPLOADS)->first()->path);
 });
 
 test('chunked upload rejects a request with no X-Upload-Id header', function () {

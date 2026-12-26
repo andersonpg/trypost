@@ -1,26 +1,26 @@
 <script setup lang="ts">
-import { Link } from '@inertiajs/vue3';
+import { Link, router, usePage } from '@inertiajs/vue3';
+import { IconArrowLeft } from '@tabler/icons-vue';
 import { computed } from 'vue';
 
+import { updateLanguage } from '@/actions/App/Http/Controllers/App/Settings/ProfileController';
+import AppLogo from '@/components/AppLogo.vue';
+import LanguageSelect from '@/components/LanguageSelect.vue';
+import ThemeToggle from '@/components/ThemeToggle.vue';
 import Toast from '@/components/Toast.vue';
+import { useBelowBreakpoint } from '@/composables/useBreakpoint';
 import {
-    connect as connectRoute,
     goals as goalsRoute,
     persona as personaRoute,
-    referralSource as referralSourceRoute,
+    plan as planRoute,
 } from '@/routes/app/welcome';
+import type { Language, SharedData, WelcomeStep } from '@/types';
 
 const maxWidthClass = {
-    sm: 'max-w-sm',
-    md: 'max-w-md',
     lg: 'max-w-lg',
-    xl: 'max-w-xl',
-    '2xl': 'max-w-2xl',
     '3xl': 'max-w-3xl',
     '4xl': 'max-w-4xl',
     '5xl': 'max-w-5xl',
-    '6xl': 'max-w-6xl',
-    '7xl': 'max-w-7xl',
 } as const;
 
 type MaxWidthSize = keyof typeof maxWidthClass;
@@ -29,114 +29,171 @@ const props = withDefaults(
     defineProps<{
         title?: string;
         description?: string;
-        step?: number;
-        totalSteps?: number;
+        step?: WelcomeStep;
         size?: MaxWidthSize;
     }>(),
     {
         title: undefined,
         description: undefined,
         step: undefined,
-        totalSteps: 4,
-        size: 'xl',
+        size: '3xl',
     },
 );
 
-const stepRoutes = computed(() => [
-    personaRoute(),
-    goalsRoute(),
-    referralSourceRoute(),
-    connectRoute(),
-]);
+const page = usePage<SharedData>();
 
-const canNavigateTo = (stepNumber: number): boolean =>
-    props.step !== undefined && stepNumber < props.step;
+const languages = computed<Language[]>(
+    () => (page.props.languages as Language[] | undefined) ?? [],
+);
+
+const changeLanguage = (locale: string): void => {
+    router.put(
+        updateLanguage.url(),
+        { locale },
+        { preserveScroll: true, preserveState: true },
+    );
+};
+
+const steps = [
+    { key: 'persona', route: personaRoute() },
+    { key: 'goals', route: goalsRoute() },
+    { key: 'plan', route: planRoute() },
+] as const;
+
+const currentIndex = computed(() =>
+    steps.findIndex((entry) => entry.key === props.step),
+);
+
+const isMobile = useBelowBreakpoint('sm');
+
+const showsStepsAboveTitle = computed(
+    () => isMobile.value && Boolean(props.title || props.description),
+);
+
+const previousStep = computed(() =>
+    currentIndex.value > 0 ? steps[currentIndex.value - 1] : null,
+);
 </script>
 
 <template>
-    <div
-        class="flex min-h-svh flex-col items-center justify-center gap-6 bg-background p-6 md:p-10"
-    >
-        <div class="w-full" :class="maxWidthClass[size]">
-            <div class="flex flex-col gap-8">
-                <div class="flex flex-col items-center gap-4">
-                    <Link
-                        :href="personaRoute()"
-                        class="flex flex-col items-center gap-2 font-medium"
-                    >
-                        <img
-                            src="/images/trypost/logo-light.png"
-                            alt="TryPost"
-                            class="h-8 w-auto dark:hidden"
-                        />
-                        <img
-                            src="/images/trypost/logo-dark.png"
-                            alt="TryPost"
-                            class="hidden h-8 w-auto dark:block"
-                        />
-                    </Link>
-
-                    <nav
-                        v-if="step !== undefined"
-                        class="flex items-center gap-2"
-                        :aria-label="$t('welcome.progress')"
-                    >
-                        <template
-                            v-for="stepNumber in totalSteps"
-                            :key="stepNumber"
-                        >
-                            <Link
-                                v-if="canNavigateTo(stepNumber)"
-                                :href="stepRoutes[stepNumber - 1]"
-                                class="flex h-6 w-8 items-center"
-                                :aria-label="
-                                    $t('welcome.go_to_step', {
-                                        step: String(stepNumber),
-                                    })
-                                "
-                                :data-testid="`welcome-step-${stepNumber}`"
-                            >
-                                <span
-                                    class="h-2 w-full rounded-full bg-primary transition-opacity hover:opacity-70 motion-reduce:transition-none"
-                                />
-                            </Link>
-                            <div
-                                v-else
-                                class="flex h-6 w-8 items-center"
-                                :data-testid="`welcome-step-${stepNumber}`"
-                                :aria-current="
-                                    stepNumber === step ? 'step' : undefined
-                                "
-                                :aria-label="
-                                    stepNumber === step
-                                        ? $t('welcome.step_current', {
-                                              step: String(stepNumber),
-                                          })
-                                        : undefined
-                                "
-                            >
-                                <span
-                                    :class="[
-                                        'h-2 w-full rounded-full transition-colors',
-                                        stepNumber <= step
-                                            ? 'bg-primary'
-                                            : 'bg-muted',
-                                    ]"
-                                />
-                            </div>
-                        </template>
-                    </nav>
-
-                    <div class="space-y-2 text-center">
-                        <h1 class="text-2xl font-bold">{{ title }}</h1>
-                        <p class="text-muted-foreground">
-                            {{ description }}
-                        </p>
-                    </div>
-                </div>
-                <slot />
+    <div class="flex min-h-svh flex-col bg-muted">
+        <header
+            class="flex items-center justify-between gap-4 px-4 pt-4 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:pt-8 lg:px-12"
+        >
+            <div class="flex min-w-0 items-center gap-3">
+                <Link
+                    v-if="previousStep"
+                    :href="previousStep.route"
+                    :aria-label="$t('welcome.back')"
+                    :title="$t('welcome.back')"
+                    class="flex size-8 shrink-0 items-center justify-center rounded-lg text-foreground transition-control hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                    data-testid="welcome-back"
+                >
+                    <IconArrowLeft class="size-4 rtl:rotate-180" />
+                </Link>
+                <AppLogo class="text-[24px] max-sm:[&>span]:hidden" />
             </div>
-        </div>
+
+            <Teleport
+                v-if="currentIndex >= 0"
+                to="#welcome-steps-mobile"
+                defer
+                :disabled="!showsStepsAboveTitle"
+            >
+                <nav
+                    :aria-label="$t('welcome.progress')"
+                    class="flex justify-center"
+                >
+                    <ol class="flex items-center gap-1.5">
+                        <li
+                            v-for="(entry, index) in steps"
+                            :key="entry.key"
+                            :title="$t(`welcome.steps.${entry.key}`)"
+                            :data-testid="`welcome-step-${entry.key}`"
+                            :aria-current="
+                                index === currentIndex ? 'step' : undefined
+                            "
+                            :aria-label="
+                                $t('welcome.step_of', {
+                                    step: String(index + 1),
+                                    total: String(steps.length),
+                                })
+                            "
+                            :class="[
+                                'size-1.5 rounded-full transition-[background-color] duration-200 ease-out',
+                                index === currentIndex
+                                    ? 'bg-foreground'
+                                    : 'bg-border-strong',
+                            ]"
+                        />
+                    </ol>
+                </nav>
+            </Teleport>
+            <span v-else />
+
+            <div class="flex items-center justify-end gap-2">
+                <LanguageSelect
+                    :model-value="String(page.props.locale)"
+                    :languages="languages"
+                    :label="$t('settings.preferences.language.heading')"
+                    testid="welcome-language"
+                    trigger-class="bg-card max-sm:px-2 max-sm:[&>span]:sr-only"
+                    @update:model-value="changeLanguage"
+                />
+                <ThemeToggle compact-on-mobile />
+            </div>
+        </header>
+
+        <main
+            :class="[
+                'flex flex-1 flex-col px-4 py-12 sm:px-8 lg:px-12',
+                $slots.actions &&
+                    'max-sm:pb-[calc(7rem+env(safe-area-inset-bottom))]',
+            ]"
+        >
+            <div
+                :class="[
+                    'mx-auto my-auto flex w-full flex-col items-center gap-8',
+                    maxWidthClass[size],
+                ]"
+            >
+                <div
+                    v-if="title || description"
+                    class="flex flex-col gap-2 text-center"
+                >
+                    <div
+                        v-if="currentIndex >= 0"
+                        id="welcome-steps-mobile"
+                        class="mb-2 sm:hidden"
+                    />
+                    <h1
+                        v-if="title"
+                        class="motion-auth-reveal mx-auto max-w-xl font-heading text-[28px] leading-9 font-medium text-balance text-foreground sm:text-[32px] sm:leading-10"
+                    >
+                        {{ title }}
+                    </h1>
+                    <p
+                        v-if="description"
+                        class="mx-auto max-w-xl text-base text-pretty text-muted-foreground"
+                    >
+                        {{ description }}
+                    </p>
+                </div>
+
+                <div class="w-full">
+                    <slot />
+                </div>
+
+                <div
+                    v-if="$slots.actions"
+                    class="flex w-full max-w-sm flex-col items-center gap-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:max-w-none max-sm:border-t max-sm:border-border max-sm:bg-card max-sm:px-4 max-sm:pt-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+                    data-testid="welcome-actions"
+                >
+                    <slot name="actions" />
+                </div>
+            </div>
+        </main>
+
         <Toast />
     </div>
 </template>

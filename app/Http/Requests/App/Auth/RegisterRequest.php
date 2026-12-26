@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\App\Auth;
 
+use App\Enums\User\Locale;
+use App\Enums\User\TimeFormat;
+use App\Enums\User\WeekStart;
 use App\Models\Invite;
 use App\Models\User;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules;
 use Illuminate\Validation\Validator;
 
@@ -32,6 +36,10 @@ class RegisterRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'lowercase', 'email', 'max:255', 'unique:'.User::class],
             'password' => ['required', Rules\Password::defaults()],
+            'locale' => ['required', Rule::enum(Locale::class)],
+            'timezone' => ['nullable', 'string'],
+            'week_starts_on' => ['nullable', Rule::enum(WeekStart::class)],
+            'time_format' => ['nullable', Rule::enum(TimeFormat::class)],
         ];
     }
 
@@ -45,7 +53,7 @@ class RegisterRequest extends FormRequest
         $validator->after(function (Validator $validator): void {
             $invite = $this->invite();
 
-            if ($invite && $invite->email !== $this->input('email')) {
+            if ($invite && ! $invite->isFor($this->string('email')->toString())) {
                 $validator->errors()->add(
                     'email',
                     __('settings.members.flash.wrong_email'),

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\Media\Type as MediaType;
 use App\Enums\SocialAccount\Platform;
+use App\Enums\TikTok\PrivacyLevel;
 
 test('platform has correct labels', function () {
     expect(Platform::LinkedIn->label())->toBe('LinkedIn');
@@ -39,7 +40,7 @@ test('platform has correct allowed media types', function () {
     expect(Platform::LinkedInPage->allowedMediaTypes())->toContain(MediaType::Image, MediaType::Video, MediaType::Document);
     expect(Platform::X->allowedMediaTypes())->toContain(MediaType::Image, MediaType::Video);
     expect(Platform::X->allowedMediaTypes())->not->toContain(MediaType::Document);
-    expect(Platform::TikTok->allowedMediaTypes())->toBe([MediaType::Video]);
+    expect(Platform::TikTok->allowedMediaTypes())->toBe([MediaType::Image, MediaType::Video]);
     expect(Platform::YouTube->allowedMediaTypes())->toBe([MediaType::Video]);
     expect(Platform::Instagram->allowedMediaTypes())->toContain(MediaType::Image, MediaType::Video);
 });
@@ -61,7 +62,7 @@ test('platform has correct max content length', function () {
     expect(Platform::LinkedIn->maxContentLength())->toBe(3000);
     expect(Platform::X->maxContentLength())->toBe(280);
     expect(Platform::TikTok->maxContentLength())->toBe(2200);
-    expect(Platform::YouTube->maxContentLength())->toBe(100);
+    expect(Platform::YouTube->maxContentLength())->toBe(5000);
     expect(Platform::Facebook->maxContentLength())->toBe(10000);
     expect(Platform::Instagram->maxContentLength())->toBe(2200);
     expect(Platform::Threads->maxContentLength())->toBe(500);
@@ -120,6 +121,7 @@ test('platform is enabled by default for every platform', function (Platform $pl
     Platform::Mastodon,
     Platform::Telegram,
     Platform::Discord,
+    Platform::GoogleBusiness,
 ]);
 
 test('each platform can be disabled via config', function (Platform $platform) {
@@ -141,6 +143,7 @@ test('each platform can be disabled via config', function (Platform $platform) {
     Platform::Mastodon,
     Platform::Telegram,
     Platform::Discord,
+    Platform::GoogleBusiness,
 ]);
 
 test('each platform maps to its publishing queue', function (Platform $platform, string $queue) {
@@ -160,6 +163,7 @@ test('each platform maps to its publishing queue', function (Platform $platform,
     [Platform::Mastodon, 'social-mastodon'],
     [Platform::Telegram, 'social-telegram'],
     [Platform::Discord, 'social-discord'],
+    [Platform::GoogleBusiness, 'social-google_business'],
 ]);
 
 test('allQueues lists every platform publishing queue in enum order', function () {
@@ -178,6 +182,7 @@ test('allQueues lists every platform publishing queue in enum order', function (
         'social-mastodon',
         'social-telegram',
         'social-discord',
+        'social-google_business',
     ])->and(Platform::allQueues())->toHaveCount(count(Platform::cases()));
 });
 
@@ -226,6 +231,7 @@ test('disabling a platform removes only its queue from enabledQueues', function 
     Platform::Mastodon,
     Platform::Telegram,
     Platform::Discord,
+    Platform::GoogleBusiness,
 ]);
 
 test('disabling every platform yields no enabled queues', function () {
@@ -288,6 +294,7 @@ test('isEnabled falls back to env when enabled config is missing', function (Pla
     [Platform::InstagramFacebook, 'INSTAGRAM_FACEBOOK_ENABLED'],
     [Platform::Telegram, 'TELEGRAM_ENABLED'],
     [Platform::Discord, 'DISCORD_ENABLED'],
+    [Platform::GoogleBusiness, 'GOOGLE_BUSINESS_ENABLED'],
 ]);
 
 test('linkedin pages and instagram facebook are not directly connectable', function () {
@@ -362,4 +369,60 @@ test('instagram connectable option lists only enabled connect methods', function
         Platform::Instagram->value,
         Platform::InstagramFacebook->value,
     ]);
+});
+
+test('google business has correct label and color', function () {
+    expect(Platform::GoogleBusiness->label())->toBe('Google Business Profile');
+    expect(Platform::GoogleBusiness->color())->toBe('#4285F4');
+});
+
+test('google business has correct media rules', function () {
+    expect(Platform::GoogleBusiness->allowedMediaTypes())->toBe([MediaType::Image]);
+    expect(Platform::GoogleBusiness->maxImages())->toBe(1);
+    expect(Platform::GoogleBusiness->supportsAltText())->toBeFalse();
+    expect(Platform::GoogleBusiness->maxContentLength())->toBe(1500);
+});
+
+test('google business supports text-only posts and requires no content by default', function () {
+    expect(Platform::GoogleBusiness->supportsTextOnly())->toBeTrue();
+    expect(Platform::GoogleBusiness->requiresContent())->toBeFalse();
+});
+
+test('google business has a real token refresh flow with a 1 hour default ttl', function () {
+    expect(Platform::GoogleBusiness->hasTokenRefreshFlow())->toBeTrue();
+    expect(Platform::GoogleBusiness->defaultTokenTtlSeconds())->toBe(3600);
+});
+
+test('google business requires the business.manage scope to publish', function () {
+    expect(Platform::GoogleBusiness->requiredPublishScopes())->toBe([
+        'https://www.googleapis.com/auth/business.manage',
+    ]);
+});
+
+test('google business queue name is scoped to the platform', function () {
+    expect(Platform::GoogleBusiness->queue())->toBe('social-google_business');
+});
+
+test('google business is enabled by default and connectable', function () {
+    expect(Platform::GoogleBusiness->isEnabled())->toBeTrue();
+    expect(Platform::GoogleBusiness->isConnectable())->toBeTrue();
+});
+
+test('google business can be disabled via config', function () {
+    config(['trypost.platforms.google_business.enabled' => false]);
+
+    expect(Platform::GoogleBusiness->isEnabled())->toBeFalse();
+});
+
+test('tiktok publish config privacy options come from the privacy level enum', function () {
+    expect(Platform::TikTok->publishConfig()['privacyLevelOptions'])->toBe(PrivacyLevel::values());
+});
+
+test('youtube publish config exposes only the fixed categories and the default', function () {
+    $config = Platform::YouTube->publishConfig();
+
+    expect(array_keys($config))->toBe(['categoryOptions', 'defaultCategoryId'])
+        ->and($config['categoryOptions'])->toHaveCount(15)
+        ->and($config['categoryOptions'][0])->toBe(['value' => '2', 'labelKey' => 'posts.form.youtube.categories.autos_and_vehicles'])
+        ->and($config['defaultCategoryId'])->toBe('22');
 });

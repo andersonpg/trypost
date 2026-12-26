@@ -1,231 +1,265 @@
 <script setup lang="ts">
-import {
-    IconCalendar,
-    IconClock,
-    IconHash,
-    IconPhoto,
-    IconUsers,
-    IconVideo,
-} from '@tabler/icons-vue';
-import { trans } from 'laravel-vue-i18n';
-import { onBeforeUnmount, onMounted, ref, computed } from 'vue';
+import { usePage } from '@inertiajs/vue3';
+import { IconCircleCheck, IconStarFilled } from '@tabler/icons-vue';
+import { computed } from 'vue';
 
-defineProps<{
-    title?: string;
-    description?: string;
-}>();
+import AppLogo from '@/components/AppLogo.vue';
+import LanguageSelect from '@/components/LanguageSelect.vue';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useGuestLocale } from '@/composables/useGuestLocale';
+import type { Auth } from '@/types';
 
-const slideKeys = ['calendar', 'scheduling', 'media', 'video', 'team', 'signatures'] as const;
+const widthClass = {
+    sm: 'max-w-[360px]',
+    md: 'max-w-xl',
+} as const;
 
-const slideIcons = {
-    calendar: IconCalendar,
-    scheduling: IconClock,
-    media: IconPhoto,
-    video: IconVideo,
-    team: IconUsers,
-    signatures: IconHash,
-};
-
-const slides = computed(() =>
-    slideKeys.map((key) => ({
-        icon: slideIcons[key],
-        title: trans(`auth.slides.${key}.title`),
-        description: trans(`auth.slides.${key}.description`),
-    })),
+withDefaults(
+    defineProps<{
+        title?: string;
+        description?: string;
+        status?: string;
+        panel?: boolean;
+        width?: keyof typeof widthClass;
+    }>(),
+    {
+        title: undefined,
+        description: undefined,
+        status: undefined,
+        panel: false,
+        width: 'sm',
+    },
 );
 
-const activeIndex = ref(0);
-const isPaused = ref(false);
-let intervalId: ReturnType<typeof setInterval> | null = null;
+const page = usePage();
 
-const activeSlide = computed(() => slides.value[activeIndex.value]);
+const isGuest = computed(() => !(page.props.auth as Auth).user);
+const { locale, languages } = useGuestLocale();
 
-const goTo = (index: number) => {
-    activeIndex.value = index;
-    restartInterval();
-};
+const g2ReviewsUrl = 'https://www.g2.com/products/trypost/reviews';
 
-const startInterval = () => {
-    intervalId = setInterval(() => {
-        if (!isPaused.value) {
-            activeIndex.value = (activeIndex.value + 1) % slides.value.length;
-        }
-    }, 4000);
-};
+const reviews = [
+    {
+        key: 'paulo_dantas',
+        name: 'Paulo Dantas',
+        photo: '/images/reviews/paulo-dantas.jpg',
+    },
+    {
+        key: 'diego',
+        name: 'Diego Sampaio',
+        photo: '/images/reviews/diego-sampaio.jpg',
+    },
+    {
+        key: 'luiz',
+        name: 'Luiz Mazini',
+        photo: '/images/reviews/luiz-mazini.jpg',
+    },
+    {
+        key: 'pedro',
+        name: 'Pedro Campos',
+        photo: '/images/reviews/pedro-campos.jpg',
+    },
+    {
+        key: 'paulo_castellano',
+        name: 'Paulo Castellano',
+        photo: '/images/reviews/paulo-castellano.jpg',
+    },
+].map((review, index) => ({
+    ...review,
+    rotation: index % 2 === 0 ? '-rotate-1' : 'rotate-1',
+}));
 
-const restartInterval = () => {
-    if (intervalId) {
-        clearInterval(intervalId);
-    }
-    startInterval();
-};
-
-onMounted(() => {
-    startInterval();
-});
-
-onBeforeUnmount(() => {
-    if (intervalId) {
-        clearInterval(intervalId);
-    }
-});
-
-const platforms = [
-    { name: 'LinkedIn', icon: '/images/accounts/linkedin.png' },
-    { name: 'X', icon: '/images/accounts/x.png' },
-    { name: 'Instagram', icon: '/images/accounts/instagram.png' },
-    { name: 'Facebook', icon: '/images/accounts/facebook.png' },
-    { name: 'TikTok', icon: '/images/accounts/tiktok.png' },
-    { name: 'YouTube', icon: '/images/accounts/youtube.png' },
-    { name: 'Threads', icon: '/images/accounts/threads.png' },
-    { name: 'Pinterest', icon: '/images/accounts/pinterest.png' },
-    { name: 'Bluesky', icon: '/images/accounts/bluesky.png' },
-    { name: 'Mastodon', icon: '/images/accounts/mastodon.png' },
+// The marquee scrolls one full copy of the list, so a second copy fills the gap
+// it leaves behind. Both copies must render identically for the loop to be
+// seamless, hence the rotation living on the review rather than on the index.
+const loopedReviews = [
+    ...reviews.map((review) => ({ ...review, duplicate: false })),
+    ...reviews.map((review) => ({ ...review, duplicate: true })),
 ];
 </script>
 
 <template>
-    <div class="grid min-h-svh grid-cols-1 lg:grid-cols-2">
-        <div class="flex min-w-0 flex-col gap-4 p-6 md:p-10">
-            <div class="flex items-start">
-                <img
-                    src="/images/trypost/logo-light.png"
-                    alt="TryPost"
-                    class="h-7"
+    <div
+        :class="[
+            'grid min-h-svh grid-cols-1 bg-muted',
+            panel ? 'lg:grid-cols-2' : '',
+        ]"
+    >
+        <div
+            class="relative flex min-h-svh min-w-0 flex-col items-center px-4 pt-16 pb-8 sm:px-8 sm:py-16"
+        >
+            <div class="absolute end-4 top-4 sm:end-6 sm:top-6">
+                <LanguageSelect
+                    v-if="isGuest"
+                    v-model="locale"
+                    :languages="languages"
+                    :label="$t('settings.preferences.language.heading')"
+                    testid="language-picker"
+                    trigger-class="bg-card"
                 />
             </div>
 
-            <div class="flex flex-1 items-center justify-center">
-                <div class="w-full max-w-lg">
-                    <div class="flex flex-col gap-6">
-                        <div class="flex flex-col items-center gap-2 text-center">
-                            <h1 v-if="title" class="text-2xl font-bold">{{ title }}</h1>
-                            <p v-if="description" class="text-sm text-balance text-muted-foreground">
-                                {{ description }}
-                            </p>
-                        </div>
-
-                        <slot />
+            <div
+                :class="['my-auto flex w-full flex-col gap-6', widthClass[width]]"
+                data-testid="auth-content"
+            >
+                <div class="flex flex-col items-center gap-4 text-center">
+                    <AppLogo
+                        variant="mark"
+                        class="motion-auth-logo text-[38px]"
+                        data-testid="auth-logo"
+                    />
+                    <div
+                        v-if="title || description"
+                        class="flex flex-col gap-1"
+                    >
+                        <h1
+                            v-if="title"
+                            class="font-heading text-xl font-medium tracking-tight text-balance text-foreground"
+                            data-testid="auth-title"
+                        >
+                            {{ title }}
+                        </h1>
+                        <p
+                            v-if="description"
+                            class="text-sm text-balance text-muted-foreground"
+                        >
+                            {{ description }}
+                        </p>
                     </div>
                 </div>
+
+                <Alert
+                    v-if="status"
+                    class="[&>svg]:text-success-text"
+                    data-testid="auth-status"
+                >
+                    <IconCircleCheck />
+                    <AlertDescription>{{ status }}</AlertDescription>
+                </Alert>
+
+                <slot />
+            </div>
+
+            <div
+                v-if="$slots.footer"
+                class="w-full max-w-sm pt-8 sm:absolute sm:inset-x-0 sm:bottom-6 sm:mx-auto sm:pt-0"
+                data-testid="auth-footer"
+            >
+                <slot name="footer" />
             </div>
         </div>
 
         <div
-            class="relative hidden overflow-hidden border-l-2 border-foreground bg-accent lg:sticky lg:top-0 lg:block lg:h-svh lg:self-start"
-            @mouseenter="isPaused = true"
-            @mouseleave="isPaused = false"
+            v-if="panel"
+            class="hidden p-8 ps-0 lg:sticky lg:top-0 lg:block lg:h-svh lg:self-start"
         >
-            <!-- Soft violet glow blobs for ambient depth (off-canvas). -->
-            <div class="pointer-events-none absolute -top-24 -right-24 size-[440px] rounded-full bg-violet-200/50 blur-3xl" />
-            <div class="pointer-events-none absolute -bottom-32 -left-32 size-[440px] rounded-full bg-fuchsia-200/40 blur-3xl" />
-
-            <!-- Dot pattern overlay (subtle). -->
             <div
-                class="pointer-events-none absolute inset-0 opacity-[0.06]"
-                style="background-image: radial-gradient(circle, #0a0a0a 1px, transparent 1px); background-size: 28px 28px;"
-            />
+                class="relative flex h-full flex-col items-center overflow-hidden rounded-[20px] bg-primary-subtle px-12 pt-14 text-center xl:px-16"
+            >
 
-            <div class="relative flex h-full flex-col items-center justify-center px-12 xl:px-16">
-                <!-- Mockup card carousel -->
-                <div class="relative h-[280px] w-full max-w-md">
-                    <template v-for="(slide, index) in slides" :key="index">
-                        <Transition
-                            enter-active-class="transition-all duration-500 ease-out"
-                            leave-active-class="transition-all duration-500 ease-out"
-                            enter-from-class="opacity-0 translate-y-4"
-                            enter-to-class="opacity-100 translate-y-0"
-                            leave-from-class="opacity-100 translate-y-0"
-                            leave-to-class="opacity-0 -translate-y-4"
+                <h2
+                    class="motion-auth-reveal max-w-lg font-heading text-[clamp(30px,3.2vw,48px)] leading-[1.12] font-normal tracking-[-0.03em] text-balance text-foreground"
+                >
+                    {{ $t('auth.reviews.heading') }}
+                </h2>
+
+                <div
+                    class="motion-auth-fade relative mt-10 min-h-0 w-full flex-1 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_12%,black_82%,transparent)]"
+                >
+                    <div
+                        class="marquee mx-auto flex w-full max-w-md flex-col gap-4 text-start"
+                        data-testid="auth-reviews"
+                    >
+                        <figure
+                            v-for="(review, index) in loopedReviews"
+                            :key="`${review.key}-${index}`"
+                            class="shrink-0 rounded-xl border border-border bg-card p-5"
+                            :class="review.rotation"
+                            :aria-hidden="review.duplicate"
                         >
-                            <div
-                                v-if="activeIndex === index"
-                                class="absolute inset-0 flex items-center justify-center"
+                            <div class="flex gap-0.5">
+                                <IconStarFilled
+                                    v-for="star in 5"
+                                    :key="star"
+                                    class="size-3.5 text-amber-500"
+                                />
+                            </div>
+
+                            <blockquote
+                                class="mt-3 text-sm text-foreground"
                             >
-                                <div class="w-full overflow-hidden rounded-xl border-2 border-foreground bg-card shadow-xl -rotate-1">
-                                    <!-- Title bar with traffic lights + live badge -->
-                                    <div class="flex items-center gap-3 border-b-2 border-foreground bg-muted px-4 py-2.5">
-                                        <div class="flex gap-1.5">
-                                            <span class="size-3 rounded-full border border-foreground bg-rose-300" />
-                                            <span class="size-3 rounded-full border border-foreground bg-amber-300" />
-                                            <span class="size-3 rounded-full border border-foreground bg-emerald-300" />
-                                        </div>
-                                        <div class="ml-2 truncate text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
-                                            trypost.it
-                                        </div>
-                                        <span class="ml-auto inline-flex items-center gap-1.5 rounded-md border-2 border-foreground bg-foreground px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-background shadow-2xs">
-                                            <span class="relative flex size-1.5">
-                                                <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400/80" />
-                                                <span class="relative inline-flex size-1.5 rounded-full bg-emerald-400" />
-                                            </span>
-                                            Live
-                                        </span>
-                                    </div>
+                                “{{ $t(`auth.reviews.${review.key}.quote`) }}”
+                            </blockquote>
 
-                                    <!-- Body: feature icon -->
-                                    <div class="flex items-center justify-center bg-card py-8">
-                                        <div class="flex size-20 items-center justify-center rounded-2xl border-2 border-foreground bg-violet-200 shadow-sm -rotate-2">
-                                            <component :is="slide.icon" class="size-10 text-foreground" />
-                                        </div>
-                                    </div>
-
-                                    <!-- Platform strip -->
-                                    <div class="flex flex-wrap justify-center gap-1.5 border-t-2 border-foreground/15 bg-card px-4 py-3">
-                                        <img
-                                            v-for="platform in platforms"
-                                            :key="platform.name"
-                                            :src="platform.icon"
-                                            :alt="platform.name"
-                                            class="size-7 rounded-full border-2 border-foreground bg-card p-0.5 shadow-2xs"
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-                        </Transition>
-                    </template>
-                </div>
-
-                <!-- Text content -->
-                <div class="mt-10 w-full max-w-md text-center">
-                    <div class="relative h-[100px]">
-                        <TransitionGroup
-                            enter-active-class="transition-all duration-400 ease-out"
-                            leave-active-class="transition-all duration-300 ease-in"
-                            enter-from-class="opacity-0 translate-y-2"
-                            enter-to-class="opacity-100 translate-y-0"
-                            leave-from-class="opacity-100"
-                            leave-to-class="opacity-0"
-                        >
-                            <div :key="activeIndex" class="absolute inset-x-0 top-0">
-                                <h3 class="h3 text-foreground">
-                                    {{ activeSlide.title }}
-                                </h3>
-                                <p class="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-foreground/70">
-                                    {{ activeSlide.description }}
-                                </p>
-                            </div>
-                        </TransitionGroup>
-                    </div>
-
-                    <!-- Dots -->
-                    <div class="flex items-center justify-center gap-2">
-                        <button
-                            v-for="(_, index) in slides"
-                            :key="index"
-                            class="group relative flex h-5 cursor-pointer items-center justify-center"
-                            @click="goTo(index)"
-                        >
-                            <span
-                                class="block h-1.5 rounded-full border border-foreground transition-all duration-300"
-                                :class="activeIndex === index
-                                    ? 'w-6 bg-foreground'
-                                    : 'w-1.5 bg-card group-hover:bg-foreground/30'
-                                "
-                            />
-                        </button>
+                            <figcaption class="mt-4 flex items-center gap-3">
+                                <img
+                                    :src="review.photo"
+                                    :alt="review.name"
+                                    width="96"
+                                    height="96"
+                                    loading="lazy"
+                                    class="size-10 shrink-0 rounded-lg object-cover"
+                                />
+                                <span class="min-w-0">
+                                    <span
+                                        class="block truncate text-sm leading-tight font-emphasis text-foreground"
+                                        >{{ review.name }}</span
+                                    >
+                                    <span
+                                        class="mt-1 block truncate text-sm text-muted-foreground"
+                                        >{{
+                                            $t(`auth.reviews.${review.key}.role`)
+                                        }}</span
+                                    >
+                                </span>
+                            </figcaption>
+                        </figure>
                     </div>
                 </div>
+                <a
+                    :href="g2ReviewsUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="motion-auth-fade my-6 inline-flex shrink-0 items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium text-foreground shadow-xs transition-control hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    data-testid="auth-reviews-g2-link"
+                >
+                    <span class="flex gap-0.5">
+                        <IconStarFilled
+                            v-for="star in 5"
+                            :key="star"
+                            class="size-3.5 text-amber-500"
+                        />
+                    </span>
+                    {{ $t('auth.reviews.eyebrow') }}
+                </a>
             </div>
         </div>
     </div>
 </template>
+
+<style scoped>
+@keyframes marquee-down {
+    0% {
+        transform: translateY(calc(-50% - 0.5rem));
+    }
+
+    100% {
+        transform: translateY(0);
+    }
+}
+
+.marquee {
+    animation: marquee-down 45s linear infinite;
+}
+
+.marquee:hover {
+    animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .marquee {
+        animation: none;
+    }
+}
+</style>

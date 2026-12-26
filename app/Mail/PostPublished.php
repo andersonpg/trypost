@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Mail;
 
-use App\Enums\PostPlatform\Status;
 use App\Models\Post;
+use App\Support\Mail\PostPreview;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
@@ -24,31 +24,30 @@ class PostPublished extends Mailable implements ShouldQueue
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: "Your post was published in {$this->post->workspace->name}",
+            subject: __('mail.post_published.subject', ['workspace' => $this->post->workspace->name]),
         );
     }
 
     public function content(): Content
     {
-        $publishedPlatforms = $this->post->postPlatforms()
+        $postPlatform = $this->post->postPlatforms()
             ->with('socialAccount')
             ->enabled()
-            ->get()
-            ->filter(fn ($pp) => $pp->status === Status::Published)
-            ->map(fn ($pp) => [
-                'name' => $pp->notificationLabel(),
-                'url' => $pp->platform_url,
-            ])
-            ->values()
-            ->all();
+            ->published()
+            ->first();
 
         return new Content(
             view: 'mail.post-published',
             with: [
-                'title' => 'Your post was published',
-                'previewText' => 'Your post has been published successfully.',
-                'body' => "Your post in the {$this->post->workspace->name} workspace has been published successfully.",
-                'publishedPlatforms' => $publishedPlatforms,
+                'title' => __('mail.post_published.title'),
+                'previewText' => __('mail.post_published.preview'),
+                'workspaceName' => $this->post->workspace->name,
+                'publication' => $postPlatform ? [
+                    'accountName' => $postPlatform->display_name,
+                    'platform' => $postPlatform->platform,
+                ] : null,
+                'postPreview' => PostPreview::from($this->post),
+                'publishedUrl' => $postPlatform?->platform_url,
                 'url' => route('app.posts.edit', $this->post),
             ],
         );

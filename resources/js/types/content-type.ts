@@ -12,6 +12,7 @@ export const ContentType = {
     YouTubeShort: 'youtube_short',
     XPost: 'x_post',
     ThreadsPost: 'threads_post',
+    ThreadsGhostPost: 'threads_ghost_post',
     PinterestPin: 'pinterest_pin',
     PinterestVideoPin: 'pinterest_video_pin',
     PinterestCarousel: 'pinterest_carousel',
@@ -19,6 +20,18 @@ export const ContentType = {
     MastodonPost: 'mastodon_post',
     TelegramPost: 'telegram_post',
     DiscordMessage: 'discord_message',
+    GoogleBusinessPost: 'google_business_post',
 } as const;
 
 export type ContentTypeValue = (typeof ContentType)[keyof typeof ContentType];
+
+/** Content types published without a caption: the composer hides the text, it is not deleted. */
+export const CAPTIONLESS_CONTENT_TYPES: ReadonlySet<string> = new Set([
+    ContentType.FacebookStory,
+    ContentType.InstagramStory,
+]);
+
+/** Content types that carry no media: the composer hides the media tray. */
+export const MEDIALESS_CONTENT_TYPES: ReadonlySet<string> = new Set([
+    ContentType.ThreadsGhostPost,
+]);

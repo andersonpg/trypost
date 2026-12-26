@@ -7,28 +7,14 @@ namespace App\Models\Traits;
 use App\Models\Account;
 use App\Models\Invite;
 use App\Models\Post;
-use App\Support\BillingCycle;
 use Illuminate\Support\Facades\Cache;
 
-/**
- * Provides account-level usage counts and plan-resolved feature limits.
- *
- * `featureLimits()` resolves the account's per-cycle credit allotment directly
- * from BillingCycle, computed fresh from the plan, workspace count, and billing
- * interval — no caching, so there is nothing to invalidate.
- */
 trait HasUsage
 {
-    /**
-     * Cache TTL for the per-account post count. Posts are unbounded by plan
-     * limits and not used for any quota gating, so a few minutes of staleness
-     * is acceptable in exchange for skipping a potentially heavy aggregate
-     * query on every authenticated request.
-     */
     private const POST_COUNT_CACHE_TTL = 300;
 
     /**
-     * @return array{workspaceCount: int, socialAccountCount: int, memberCount: int, pendingInviteCount: int, postCount: int, creditsUsed: int}
+     * @return array{workspaceCount: int, socialAccountCount: int, memberCount: int, pendingInviteCount: int, postCount: int}
      */
     public function usage(): array
     {
@@ -44,18 +30,15 @@ trait HasUsage
                 ->whereNull('accepted_at')
                 ->count(),
             'postCount' => $this->cachedPostCount($workspaces->pluck('id')->all()),
-            'creditsUsed' => BillingCycle::for($this)->usedCredits(),
         ];
     }
 
     /**
-     * @return array{monthlyCreditsLimit: int}
+     * @return array{workspaceLimit: int|null}
      */
     public function featureLimits(): array
     {
-        return [
-            'monthlyCreditsLimit' => BillingCycle::for($this)->creditAllotment(),
-        ];
+        return ['workspaceLimit' => $this->workspaceLimit()];
     }
 
     /**
@@ -73,7 +56,7 @@ trait HasUsage
         return (int) Cache::remember(
             Account::postsCountCacheKey((string) $this->id),
             self::POST_COUNT_CACHE_TTL,
-            fn () => Post::whereIn('workspace_id', $workspaceIds)->count(),
+            fn () => Post::query()->createdInTryPost()->whereIn('workspace_id', $workspaceIds)->count(),
         );
     }
 }

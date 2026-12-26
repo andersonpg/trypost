@@ -4,18 +4,25 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Auth;
 
-use App\Actions\SocialAccount\ToggleSocialAccount;
-use App\Enums\PostPlatform\Status as PostPlatformStatus;
+use App\Actions\Post\DeleteChannelPosts;
+use App\Actions\Post\Queue\ReflowChannelQueue;
+use App\Enums\Repurpose\Status as RepurposeStatus;
 use App\Enums\SocialAccount\Platform as SocialPlatform;
 use App\Enums\SocialAccount\Status;
-use App\Exceptions\SocialAccount\ConnectPopupException;
+use App\Exceptions\Post\QueueBusyException;
+use App\Exceptions\SocialAccount\ConnectFlowException;
 use App\Exceptions\SocialAccount\NetworkAlreadyConnectedException;
 use App\Http\Controllers\Controller;
-use App\Http\Resources\App\SocialAccountResource;
+use App\Http\Requests\Auth\FinishSocialConnectionRequest;
+use App\Models\Repurpose;
 use App\Models\SocialAccount;
 use App\Models\Workspace;
+use App\Support\Social\PendingConnection;
+use Exception;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -25,6 +32,10 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 class SocialController extends Controller
 {
     protected SocialPlatform $platform;
+
+    private const array CANCELLED_CONSENT_ERRORS = ['access_denied', 'user_cancelled_login', 'user_cancelled_authorize'];
+
+    private const string MISSING_PUBLISH_PERMISSION = 'publish_permission_missing';
 
     /** The platform's API host, keyed in config by the enum value. */
     protected function graphApi(): string
@@ -39,21 +50,6 @@ class SocialController extends Controller
         }
     }
 
-    public function index(Request $request): Response
-    {
-        $workspace = $request->user()->currentWorkspace;
-
-        $this->authorize('manageAccounts', $workspace);
-
-        return Inertia::render('accounts/Index', [
-            'workspace' => $workspace,
-            'platforms' => SocialPlatform::connectableOptions(),
-            'connectedAccounts' => SocialAccountResource::collection(
-                $workspace->socialAccounts()->orderBy('id')->get(),
-            )->resolve(),
-        ]);
-    }
-
     public function disconnect(Request $request, SocialAccount $account): RedirectResponse
     {
         $workspace = $request->user()->currentWorkspace;
@@ -64,69 +60,188 @@ class SocialController extends Controller
             abort(403);
         }
 
-        // Drop pending platform rows from drafts/scheduled posts so the account
-        // disappears cleanly from their UI. Published/failed rows survive via the
-        // FK's nullOnDelete cascade and keep their snapshot fields for history.
-        $account->postPlatforms()
-            ->where('status', PostPlatformStatus::Pending->value)
-            ->delete();
+        $before = $this->repurposeStatesFor($account);
 
-        $account->delete();
+        try {
+            ReflowChannelQueue::withLock([$account->id], fn () => DB::transaction(function () use ($account): void {
+                DeleteChannelPosts::forAccount($account);
 
-        session()->flash('flash.banner', __('accounts.flash.disconnected'));
-        session()->flash('flash.bannerStyle', 'success');
-
-        return back();
-    }
-
-    public function toggleActive(Request $request, SocialAccount $account): RedirectResponse
-    {
-        $workspace = $request->user()->currentWorkspace;
-
-        $this->authorize('manageAccounts', $workspace);
-
-        if ($account->workspace_id !== $workspace->id) {
-            abort(403);
+                $account->delete();
+            }));
+        } catch (QueueBusyException $exception) {
+            return back()->with('flash.error', $exception->getMessage());
         }
 
-        ToggleSocialAccount::execute($account);
-
-        $status = $account->is_active ? 'activated' : 'deactivated';
-        session()->flash('flash.banner', __("accounts.flash.{$status}"));
-        session()->flash('flash.bannerStyle', 'success');
+        $this->flashAccountChange($before);
 
         return back();
     }
 
     /**
-     * The workspace the connect popup was opened for.
+     * The confirmation page: the identities the login offered, or why there are none.
+     */
+    public function confirm(Request $request): Response
+    {
+        $pending = $this->pendingForThisNetwork();
+        $workspace = $pending ? Workspace::find($pending->workspaceId()) : null;
+
+        if ($pending?->isReady() && ! ($workspace && $request->user()->can('manageAccounts', $workspace))) {
+            $pending->fail('workspace_not_found');
+        }
+
+        $state = $this->confirmationState($pending);
+
+        return Inertia::render('accounts/ConnectFinish', [
+            'platform' => $this->platform->value,
+            'state' => $state,
+            'reason' => $state === 'error' ? __("accounts.connect.errors.{$pending?->failure()}") : null,
+            'reconnecting' => $pending?->reconnectId() !== null,
+            'identities' => $state === 'select' ? $this->identityCards($pending) : [],
+            'retryUrl' => $this->startUrl($pending),
+            'switchUrl' => $state === 'select' ? $this->startUrl($pending, switchingAccount: true) : null,
+            'backUrl' => $pending?->returnUrl() ?? PendingConnection::defaultReturnUrl(),
+        ]);
+    }
+
+    /**
+     * "Finish connection": store the identities the user picked, under the rights
+     * they hold now, then go back to where the connection started.
+     */
+    public function finish(FinishSocialConnectionRequest $request): RedirectResponse
+    {
+        $pending = $this->pendingForThisNetwork();
+
+        if (! $pending?->isReady()) {
+            return redirect()->route('app.social.connect.show', $this->platform);
+        }
+
+        $this->ensurePlatformEnabled();
+
+        $workspace = Workspace::find($pending->workspaceId());
+
+        if (! $workspace || ! $request->user()->can('manageAccounts', $workspace)) {
+            return $this->failConnection('workspace_not_found');
+        }
+
+        $reconnect = $this->reconnectAccount($workspace);
+
+        try {
+            $accounts = $this->connectIdentities($workspace, $pending->selected($request->validated('identities')), $reconnect);
+        } catch (ConnectFlowException|NetworkAlreadyConnectedException $e) {
+            return $this->failConnection($e->messageKey);
+        } catch (Exception $e) {
+            Log::error('Social connect error', [
+                'platform' => $this->platform->value,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->failConnection('error_connecting');
+        }
+
+        PendingConnection::forget();
+
+        $created = $accounts->first(fn (SocialAccount $account): bool => $account->wasRecentlyCreated && $reconnect === null);
+        $channel = $created ?? $accounts->first();
+
+        Inertia::flash('connectedChannel', [
+            'accountId' => $channel->id,
+            'created' => $created !== null,
+        ]);
+
+        return redirect()->route('app.channels.publish', $channel);
+    }
+
+    /**
+     * The workspace the connection was started for.
      *
-     * @throws ConnectPopupException when the session is gone or the user may no
-     *                               longer manage the workspace's accounts.
+     * @throws ConnectFlowException when the user cancelled on the network, the
+     *                              session is gone, or the user may no longer
+     *                              manage the workspace's accounts.
      */
     protected function connectWorkspace(Request $request): Workspace
     {
-        $workspaceId = session('social_connect_workspace');
-
-        if (! $workspaceId) {
-            throw new ConnectPopupException('session_expired', $this->platform);
+        if ($this->consentCancelled($request)) {
+            throw new ConnectFlowException(ConnectFlowException::CANCELLED, $this->platform);
         }
 
-        $workspace = Workspace::find($workspaceId);
+        $pending = $this->pendingForThisNetwork();
+
+        if (! $pending) {
+            throw new ConnectFlowException(ConnectFlowException::SESSION_EXPIRED, $this->platform);
+        }
+
+        $workspace = Workspace::find($pending->workspaceId());
 
         if (! $workspace || ! $request->user()->can('manageAccounts', $workspace)) {
-            throw new ConnectPopupException('workspace_not_found', $this->platform);
+            throw new ConnectFlowException('workspace_not_found', $this->platform);
         }
 
         return $workspace;
     }
 
+    /**
+     * Whether the network sent the user back because they cancelled its consent
+     * screen: `access_denied` (RFC 6749 4.1.2.1, Google, Meta, TikTok, X, Pinterest,
+     * Discord, Mastodon), Meta's `error_reason=user_denied`, and LinkedIn's
+     * `user_cancelled_login` / `user_cancelled_authorize`.
+     */
+    protected function consentCancelled(Request $request): bool
+    {
+        return in_array($request->query('error'), self::CANCELLED_CONSENT_ERRORS, true)
+            || $request->query('error_reason') === 'user_denied';
+    }
+
+    /**
+     * The scopes the network reports this login granted. Networks join them with
+     * spaces or commas; a network that reports none leaves the requested list,
+     * since an unknown grant is not a refusal.
+     *
+     * @param  array<int, string>|string|null  $reported
+     * @param  array<int, string>  $requested
+     * @return array<int, string>
+     */
+    protected function reportedScopes(array|string|null $reported, array $requested): array
+    {
+        $scopes = array_values(array_unique(array_filter(
+            preg_split('/[\s,]+/', implode(' ', (array) $reported)) ?: [],
+        )));
+
+        return $scopes === [] ? array_values($requested) : $scopes;
+    }
+
+    /**
+     * Refuses the connection when the login left out a scope the platform needs
+     * to publish, so no account is stored that could only fail later.
+     *
+     * @param  array<int, string>  $granted
+     */
+    protected function refusalForMissingPublishScopes(array $granted): ?RedirectResponse
+    {
+        if (array_diff($this->platform->requiredPublishScopes(), $granted) === []) {
+            return null;
+        }
+
+        return $this->failConnection(self::MISSING_PUBLISH_PERMISSION);
+    }
+
     protected function rememberConnectSession(Request $request, Workspace $workspace): void
     {
-        session([
-            'social_connect_workspace' => $workspace->id,
-            'social_reconnect_id' => $this->validatedReconnectId($request, $workspace),
-        ]);
+        PendingConnection::start(
+            $this->platform,
+            $workspace,
+            $this->validatedReconnectId($request, $workspace),
+            $request->query('return_to'),
+            $this->switchingAccount($request),
+        );
+    }
+
+    /**
+     * Whether the start route was opened from "Switch account" on the
+     * confirmation page. Only the exact flag counts; any other value is ignored.
+     */
+    protected function switchingAccount(Request $request): bool
+    {
+        return $request->query('switch') === '1';
     }
 
     /**
@@ -140,7 +255,7 @@ class SocialController extends Controller
 
     protected function reconnectAccount(Workspace $workspace, mixed $reconnectId = null): ?SocialAccount
     {
-        $reconnectId ??= session('social_reconnect_id');
+        $reconnectId ??= PendingConnection::current()?->reconnectId();
 
         if (! is_string($reconnectId) || $reconnectId === '') {
             return null;
@@ -152,57 +267,104 @@ class SocialController extends Controller
     }
 
     /**
-     * Nothing on this network is left to connect: the card being reconnected is
-     * gone from the provider, this login has nothing left to offer, or the
-     * single slot is taken.
+     * Keeps the identities the confirmation page may offer and sends the user
+     * there. A reconnect offers only the card being reconnected; otherwise an
+     * identity already seated under another platform of the same network
+     * (Instagram directly and via Facebook) is left out, while one already
+     * connected on this platform stays, shown as connected.
      *
-     * A taken slot is a fact about our own rows, so it stands even when the provider
-     * listing came back short. The other two answers depend on having seen everything.
+     * @param  list<array<string, mixed>>  $identities
      */
-    protected function noConnectableIdentities(?SocialAccount $reconnect, string $missingKey, bool $listingComplete = true): Response
-    {
-        $key = match (true) {
-            ! (bool) config('trypost.allow_multiple_social_accounts') && $reconnect === null => 'network_taken',
-            $listingComplete => $reconnect !== null ? $missingKey : 'all_connected',
-            default => 'pages_read_incomplete',
-        };
+    protected function offerIdentities(
+        Workspace $workspace,
+        array $identities,
+        ?SocialAccount $reconnect,
+        string $missingKey = 'wrong_account',
+        bool $listingComplete = true,
+    ): RedirectResponse {
+        $offered = $this->connectableIdentities($workspace, $identities, $reconnect);
 
-        return $this->popupCallback(false, __("accounts.popup_callback.{$key}"), $this->platform->value);
+        if ($offered === []) {
+            return $this->failConnection(match (true) {
+                ! $listingComplete => 'pages_read_incomplete',
+                $reconnect !== null => $missingKey,
+                default => 'all_connected',
+            });
+        }
+
+        PendingConnection::current()?->offer($offered);
+
+        return redirect()->route('app.social.connect.show', $this->platform);
     }
 
     /**
-     * Narrow the identities a provider returned to the ones this card may take.
-     *
-     * A reconnect only ever offers its own identity. Otherwise every identity
-     * already connected on this network is dropped — including in multi-account
-     * mode, where the same identity could otherwise be connected twice under two
-     * platforms of one network (Instagram directly and via Facebook).
-     *
-     * @param  array<int, array<string, mixed>>  $identities
-     * @return array<int, array<string, mixed>>
+     * @param  list<array<string, mixed>>  $identities
+     * @return list<array<string, mixed>>
      */
-    protected function filterConnectableIdentities(
-        Workspace $workspace,
-        array $identities,
-        string $idKey,
-        ?SocialAccount $reconnect = null,
-    ): array {
-        $byId = collect($identities)->keyBy(fn (array $identity) => (string) data_get($identity, $idKey));
-        $reconnect ??= $this->reconnectAccount($workspace);
-
-        if ($reconnect) {
-            return $byId->only([(string) $reconnect->platform_user_id])->values()->all();
+    protected function connectableIdentities(Workspace $workspace, array $identities, ?SocialAccount $reconnect): array
+    {
+        if ($reconnect !== null) {
+            return array_values(array_filter(
+                $identities,
+                fn (array $identity): bool => data_get($identity, 'platform_user_id') === (string) $reconnect->platform_user_id,
+            ));
         }
 
-        return $byId->except(
-            $workspace->socialAccounts()
-                ->whereIn('platform', $this->platform->networkPlatformValues())
-                ->pluck('platform_user_id')
-                ->map(strval(...)),
-        )->values()->all();
+        $seated = $workspace->socialAccounts()
+            ->whereIn('platform', $this->platform->networkPlatformValues())
+            ->get(['platform', 'platform_user_id']);
+
+        return array_values(array_filter(
+            $identities,
+            fn (array $identity): bool => ! $seated->contains(
+                fn (SocialAccount $account): bool => (string) $account->platform_user_id === data_get($identity, 'platform_user_id')
+                    && $account->platform->value !== data_get($identity, 'platform'),
+            ),
+        ));
     }
 
-    protected function redirectToProvider(Request $request, string $driver, array $scopes): SymfonyResponse
+    /**
+     * Sends the user to the confirmation page with the reason the connection
+     * stopped. The tokens are dropped; where to return is kept for "Try again".
+     */
+    protected function failConnection(string $reason): RedirectResponse
+    {
+        $pending = PendingConnection::current();
+
+        if ($pending?->platform() === $this->platform) {
+            $pending->fail($reason);
+        }
+
+        return redirect()->route('app.social.connect.show', $this->platform);
+    }
+
+    /**
+     * What the stored identity becomes on the account row, resolved before the
+     * write: the avatar is copied to our storage here, outside the transaction.
+     *
+     * @param  array<string, mixed>  $identity
+     * @return array<string, mixed>
+     */
+    protected function accountValues(array $identity, ?SocialAccount $reconnect): array
+    {
+        $values = (array) data_get($identity, 'attributes', []);
+
+        if (! data_get($identity, 'keeps_avatar')) {
+            $values['avatar_url'] = uploadFromUrl(data_get($identity, 'avatar'));
+        }
+
+        return [
+            ...$values,
+            'status' => Status::Connected,
+            'error_message' => null,
+            'disconnected_at' => null,
+        ];
+    }
+
+    /** Work a network needs once its account is stored, outside the transaction. */
+    protected function afterConnected(SocialAccount $account): void {}
+
+    protected function redirectToProvider(Request $request, string $driver, array $scopes, array $parameters = []): SymfonyResponse
     {
         $workspace = $request->user()->currentWorkspace;
 
@@ -211,87 +373,159 @@ class SocialController extends Controller
         return Inertia::location(
             Socialite::driver($driver)
                 ->scopes($scopes)
+                ->with($parameters)
                 ->redirect()
                 ->getTargetUrl()
         );
     }
 
-    protected function handleCallback(Request $request, string $driver): Response
+    /**
+     * @param  array<int, string>  $requestedScopes
+     */
+    protected function handleCallback(Request $request, string $driver, array $requestedScopes): RedirectResponse
     {
         $workspace = $this->connectWorkspace($request);
 
         try {
             $socialUser = Socialite::driver($driver)->user();
-            $reconnect = $this->reconnectAccount($workspace);
+            $scopes = $this->reportedScopes($socialUser->approvedScopes, $requestedScopes);
 
-            $avatarPath = uploadFromUrl($socialUser->getAvatar());
-
-            SocialAccount::connectIdentity(
-                $workspace,
-                $this->platform,
-                $socialUser->getId(),
-                [
-                    'username' => $socialUser->getNickname(),
-                    'display_name' => $socialUser->getName(),
-                    'avatar_url' => $avatarPath,
-                    'access_token' => $socialUser->token,
-                    'refresh_token' => $socialUser->refreshToken,
-                    'token_expires_at' => $socialUser->expiresIn ? now()->addSeconds($socialUser->expiresIn) : null,
-                    'scopes' => $socialUser->approvedScopes ?? null,
-                    'status' => Status::Connected,
-                    'error_message' => null,
-                    'disconnected_at' => null,
-                ],
-                $reconnect,
-            );
-
-            return $this->connectedCallback($reconnect);
-        } catch (NetworkAlreadyConnectedException $e) {
-            return $this->popupCallback(false, __("accounts.popup_callback.{$e->messageKey}"), $this->platform->value);
-        } catch (\Exception $e) {
+            return $this->refusalForMissingPublishScopes($scopes) ?? $this->offerIdentities($workspace, [
+                PendingConnection::identity(
+                    $this->platform,
+                    (string) $socialUser->getId(),
+                    $socialUser->getName() ?? $socialUser->getNickname(),
+                    $socialUser->getNickname(),
+                    $socialUser->getAvatar(),
+                    $this->platform->identityType()->value,
+                    [
+                        'username' => $socialUser->getNickname(),
+                        'display_name' => $socialUser->getName(),
+                        'access_token' => $socialUser->token,
+                        'refresh_token' => $socialUser->refreshToken,
+                        'token_expires_at' => $socialUser->expiresIn ? now()->addSeconds($socialUser->expiresIn) : null,
+                        'scopes' => $scopes,
+                    ],
+                ),
+            ], $this->reconnectAccount($workspace));
+        } catch (Exception $e) {
             Log::error('Social OAuth Error', [
                 'platform' => $this->platform->value,
                 'error' => $e->getMessage(),
             ]);
 
-            return $this->popupCallback(false, __('accounts.popup_callback.error_connecting'), $this->platform->value);
+            return $this->failConnection('error_connecting');
         }
     }
 
-    /**
-     * Close the popup on a successful connect, wording it as a reconnect when
-     * the flow updated an existing card.
-     */
-    protected function connectedCallback(?SocialAccount $reconnect): Response
+    private function pendingForThisNetwork(): ?PendingConnection
     {
-        return $this->popupCallback(true, $reconnect
-            ? __('accounts.popup_callback.reconnected')
-            : __('accounts.popup_callback.connected'), $this->platform->value);
+        $pending = PendingConnection::current();
+
+        return $pending?->platform() === $this->platform ? $pending : null;
     }
 
-    protected function forgetSocialConnectSession(): void
+    private function confirmationState(?PendingConnection $pending): string
     {
-        session()->forget(['social_connect_workspace', 'social_reconnect_id']);
+        return match (true) {
+            $pending === null => 'expired',
+            $pending->failure() === ConnectFlowException::CANCELLED => 'cancelled',
+            $pending->failure() === self::MISSING_PUBLISH_PERMISSION => 'missing_permission',
+            $pending->failure() === ConnectFlowException::SESSION_EXPIRED => 'expired',
+            $pending->failure() !== null => 'error',
+            $pending->isReady() => 'select',
+            default => 'expired',
+        };
     }
 
     /**
-     * Render the Inertia page that notifies the opener and closes the connect
-     * popup. Used by both the GET OAuth callbacks (a fresh popup page load) and
-     * the XHR selection submits (an Inertia visit that swaps to this page).
+     * What the page shows of each identity: never its tokens.
      *
-     * Always pass `onboardingProgress` as inline false so it overrides the shared
-     * deferred prop: after select the URL is still the select path, and a deferred
-     * reload would re-GET that route with a cleared session.
+     * @return list<array<string, mixed>>
      */
-    protected function popupCallback(bool $success, string $message, ?string $platform = null): Response
+    private function identityCards(PendingConnection $pending): array
     {
-        $this->forgetSocialConnectSession();
+        $locked = $pending->lockedIdentityKeys();
 
-        return Inertia::render('accounts/PopupCallback', [
-            'success' => $success,
-            'message' => $message,
-            'platform' => $platform,
-            'onboardingProgress' => false,
-        ]);
+        return array_map(fn (array $identity): array => [
+            'key' => data_get($identity, 'key'),
+            'platform' => data_get($identity, 'platform'),
+            'name' => data_get($identity, 'name') ?? data_get($identity, 'username'),
+            'username' => data_get($identity, 'username'),
+            'avatar' => data_get($identity, 'avatar'),
+            'type' => data_get($identity, 'type'),
+            'locked' => in_array(data_get($identity, 'key'), $locked, true),
+        ], $pending->identities());
+    }
+
+    private function startUrl(?PendingConnection $pending, bool $switchingAccount = false): ?string
+    {
+        $network = str_replace('_', '-', $this->platform->value);
+        $name = "app.social.{$network}.connect";
+
+        if (! app('router')->has($name)) {
+            return null;
+        }
+
+        return route($name, array_filter([
+            'reconnect' => $pending?->reconnectId(),
+            'return_to' => $pending?->returnPath(),
+            'switch' => $switchingAccount ? '1' : null,
+        ]));
+    }
+
+    /**
+     * Copies avatars first, then stores every identity in one transaction, so a
+     * failure part-way leaves no half-connected selection behind. A reconnect
+     * refuses any identity other than the card being reconnected.
+     *
+     * @param  list<array<string, mixed>>  $identities
+     * @return Collection<int, SocialAccount>
+     */
+    private function connectIdentities(Workspace $workspace, array $identities, ?SocialAccount $reconnect): Collection
+    {
+        $prepared = collect($identities)->map(fn (array $identity): array => [$identity, $this->accountValues($identity, $reconnect)]);
+
+        $accounts = DB::transaction(fn (): Collection => $prepared->map(fn (array $entry): SocialAccount => SocialAccount::connectIdentity(
+            $workspace,
+            SocialPlatform::from((string) data_get($entry, '0.platform')),
+            (string) data_get($entry, '0.platform_user_id'),
+            $entry[1],
+            $reconnect,
+        )));
+
+        $accounts->each(fn (SocialAccount $account) => $this->afterConnected($account));
+
+        return $accounts;
+    }
+
+    /**
+     * @return Collection<string, RepurposeStatus>
+     */
+    private function repurposeStatesFor(SocialAccount $account): Collection
+    {
+        return Repurpose::query()
+            ->where('workspace_id', $account->workspace_id)
+            ->get()
+            ->filter(fn (Repurpose $repurpose): bool => $repurpose->dependsOn($account))
+            ->pluck('status', 'id');
+    }
+
+    /**
+     * @param  Collection<string, RepurposeStatus>  $before
+     */
+    private function flashAccountChange(Collection $before): void
+    {
+        $after = Repurpose::query()->whereKey($before->keys())->pluck('status', 'id');
+
+        $paused = $before
+            ->filter(fn (RepurposeStatus $status, string $id): bool => $status !== RepurposeStatus::Paused
+                && $after->get($id) === RepurposeStatus::Paused)
+            ->count();
+
+        session()->flash('flash.banner', $paused > 0
+            ? trans_choice('accounts.flash.disconnected_paused_repurposes', $paused, ['count' => $paused])
+            : __('accounts.flash.disconnected'));
+        session()->flash('flash.bannerStyle', 'success');
     }
 }

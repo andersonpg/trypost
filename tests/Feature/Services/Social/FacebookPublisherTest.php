@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use App\Enums\PostPlatform\ContentType;
 use App\Enums\SocialAccount\Platform;
+use App\Exceptions\PlatformUnavailableException;
+use App\Exceptions\Social\ErrorCategory;
 use App\Exceptions\Social\FacebookPublishException;
 use App\Exceptions\TokenExpiredException;
 use App\Models\Post;
@@ -11,21 +13,64 @@ use App\Models\PostPlatform;
 use App\Models\SocialAccount;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Services\Media\MediaOptimizer;
 use App\Services\Social\FacebookPublisher;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Intervention\Image\Drivers\Gd\Driver;
-use Intervention\Image\ImageManager;
+use Illuminate\Support\Sleep;
 
-function facebookJpegBytes(int $width = 1200, int $height = 800): string
+/**
+ * @return array<int, array<string, string>>
+ */
+function facebookVideoMedia(): array
 {
-    $manager = new ImageManager(Driver::class);
-    $image = $manager->createImage($width, $height)->fill('888888');
-
-    return (string) $image->encodeUsingMediaType('image/jpeg', quality: 80);
+    return [
+        [
+            'id' => 'test-media-video',
+            'path' => 'media/2026-01/video.mp4',
+            'url' => 'https://example.com/media/2026-01/video.mp4',
+            'mime_type' => 'video/mp4',
+            'original_filename' => 'video.mp4',
+        ],
+    ];
 }
 
+/**
+ * Happy-path fakes for Meta's resumable video flow on a Page edge: start hands
+ * back the rupload URL, rupload accepts the hosted file, the status poll
+ * reports the fetch complete, finish publishes.
+ *
+ * @return array<string, mixed>
+ */
+function facebookVideoUploadFakes(string $edge): array
+{
+    $graph = config('trypost.platforms.facebook.graph_api');
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    return [
+        "*/page_123/{$edge}" => Http::sequence()
+            ->push([
+                'video_id' => 'video_123',
+                'upload_url' => "{$rupload}/video-upload/v25.0/video_123",
+            ], 200)
+            ->push(['success' => true, 'id' => 'reel_456', 'post_id' => 'story_456'], 200),
+        "{$rupload}/*" => Http::response(['success' => true], 200),
+        "{$graph}/video_123?fields=status*" => Http::response([
+            'status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'complete']],
+        ], 200),
+    ];
+}
+
+dataset('facebook resumable video formats', [
+    'reel' => [ContentType::FacebookReel, 'video_reels'],
+    'story' => [ContentType::FacebookStory, 'video_stories'],
+]);
+
 beforeEach(function () {
+    Sleep::fake();
+
     $this->user = User::factory()->create();
     $this->workspace = Workspace::factory()->create(['user_id' => $this->user->id]);
 
@@ -72,7 +117,8 @@ test('facebook publisher can publish text only post', function () {
 
     Http::assertSent(function ($request) {
         return str_contains($request->url(), '/page_123/feed')
-            && $request['message'] === 'Check out this Facebook post!';
+            && $request['message'] === 'Check out this Facebook post!'
+            && ! array_key_exists('link', $request->data());
     });
 });
 
@@ -201,165 +247,490 @@ test('facebook publisher can publish video post', function () {
     });
 });
 
-test('facebook publisher can publish reel', function () {
-    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
+test('facebook publisher fits an image story to 9:16 and publishes it through photo_stories', function () {
+    Storage::fake();
+    $this->postPlatform->update(['content_type' => ContentType::FacebookStory]);
+    $this->post->update(['media' => [[
+        'id' => 'test-media-story',
+        'path' => 'media/2026-01/story.jpg',
+        'url' => 'https://example.com/media/2026-01/story.jpg',
+        'mime_type' => 'image/jpeg',
+        'original_filename' => 'story.jpg',
+    ]]]);
 
-    $this->post->update([
+    $optimizer = Mockery::mock(MediaOptimizer::class);
+    $optimizer->shouldReceive('fitToCanvas')->once()->with(Mockery::type('string'), 1080, 1920)->andReturnUsing(function (string $tempFile): string {
+        $fitted = tempnam(sys_get_temp_dir(), 'fb_fit_');
+        copy($tempFile, $fitted);
 
-        'media' => [
-            [
-                'id' => 'test-media-reel',
-                'path' => 'media/2026-01/reel.mp4',
-                'url' => 'https://example.com/media/2026-01/reel.mp4',
-                'mime_type' => 'video/mp4',
-                'original_filename' => 'reel.mp4',
-            ],
-        ],
-
-    ]);
+        return $fitted;
+    });
+    app()->instance(MediaOptimizer::class, $optimizer);
 
     Http::fake([
-        '*/page_123/video_reels' => Http::sequence()
-            ->push([
-                'video_id' => 'reel_video_123',
-                'upload_url' => 'https://rupload.facebook.com/video-upload/v25.0/reel_video_123',
-            ], 200)
-            ->push(['id' => 'reel_123', 'success' => true], 200),
-        '*example.com/media/*' => Http::response('fake-video-binary-content', 200),
-        '*rupload.facebook.com/*' => Http::response(['success' => true], 200),
+        '*/page_123/photos' => Http::response(['id' => 'photo_story_1'], 200),
+        '*/page_123/photo_stories' => Http::response(['success' => true, 'post_id' => 'story_789'], 200),
+        '*' => Http::response(file_get_contents(__DIR__.'/../../../fixtures/1x1.png'), 200, ['Content-Type' => 'image/png']),
     ]);
 
     $result = $this->publisher->publish($this->postPlatform);
 
-    expect($result)->toHaveKey('id');
-    expect($result['id'])->toBe('reel_123');
-    expect($result['url'])->toBe('https://www.facebook.com/reel/reel_123');
+    expect($result)->toBe([
+        'id' => 'story_789',
+        'url' => 'https://www.facebook.com/stories/page_123/story_789',
+    ]);
 
-    // Assert the transfer phase: POST raw bytes to upload_url (rupload
-    // host) with OAuth header and the required Offset + file_size
-    // headers Facebook's rupload validator demands.
-    Http::assertSent(function ($request) {
-        if (! str_contains($request->url(), 'rupload.facebook.com')) {
-            return false;
-        }
-
-        return ($request->header('Offset')[0] ?? null) === '0'
-            && ($request->header('file_size')[0] ?? null) === (string) strlen('fake-video-binary-content')
-            && str_starts_with($request->header('Authorization')[0] ?? '', 'OAuth ');
-    });
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
+        && $request['published'] === 'false'
+        && str_contains((string) $request['url'], 'social-crops/')
+        && ! str_contains((string) $request['url'], 'example.com'));
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photo_stories')
+        && $request['photo_id'] === 'photo_story_1');
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), 'video_stories'));
 });
 
-test('facebook publisher fails reel publish when start does not return upload_url', function () {
-    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
-
-    $this->post->update([
-        'media' => [
-            [
-                'id' => 'test-media-reel',
-                'path' => 'media/2026-01/reel.mp4',
-                'url' => 'https://example.com/media/2026-01/reel.mp4',
-                'mime_type' => 'video/mp4',
-                'original_filename' => 'reel.mp4',
-            ],
-        ],
-    ]);
-
-    // Missing upload_url in the start response — should not silently
-    // proceed to a broken transfer (which is what the old code did).
-    Http::fake([
-        '*/page_123/video_reels' => Http::response([
-            'video_id' => 'reel_video_123',
-        ], 200),
-    ]);
-
-    expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(
-            FacebookPublishException::class,
-            'Facebook did not return upload_url for reel start.'
-        );
-});
-
-test('facebook publisher fails reel publish with typed exception when media download fails', function () {
-    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
-
-    $this->post->update([
-        'media' => [
-            [
-                'id' => 'test-media-reel',
-                'path' => 'media/2026-01/reel.mp4',
-                'url' => 'https://example.com/media/2026-01/reel.mp4',
-                'mime_type' => 'video/mp4',
-                'original_filename' => 'reel.mp4',
-            ],
-        ],
-    ]);
-
-    // start succeeds, but the media URL returns 404 — should surface as
-    // a typed FacebookPublishException (ServerError) instead of leaking
-    // a generic Exception that would land in the 'unknown' bucket.
-    Http::fake([
-        '*/page_123/video_reels' => Http::response([
-            'video_id' => 'reel_video_123',
-            'upload_url' => 'https://rupload.facebook.com/video-upload/v25.0/reel_video_123',
-        ], 200),
-        '*example.com/media/*' => Http::response('', 404),
-    ]);
-
-    expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(
-            FacebookPublishException::class,
-            'Could not download media for Facebook reel.'
-        );
-});
-
-test('facebook publisher rejects image story', function () {
+test('facebook publisher fails an image story when the photo upload is refused', function () {
+    Storage::fake();
     $this->postPlatform->update(['content_type' => ContentType::FacebookStory]);
+    $this->post->update(['media' => [[
+        'id' => 'test-media-story',
+        'path' => 'media/2026-01/story.jpg',
+        'url' => 'https://example.com/media/2026-01/story.jpg',
+        'mime_type' => 'image/jpeg',
+        'original_filename' => 'story.jpg',
+    ]]]);
 
-    $this->post->update([
-        'media' => [
-            [
-                'id' => 'test-media-story',
-                'path' => 'media/2026-01/story.jpg',
-                'url' => 'https://example.com/media/2026-01/story.jpg',
-                'mime_type' => 'image/jpeg',
-                'original_filename' => 'story.jpg',
-            ],
-        ],
+    $optimizer = Mockery::mock(MediaOptimizer::class);
+    $optimizer->shouldReceive('fitToCanvas')->andReturnUsing(function (string $tempFile): string {
+        $fitted = tempnam(sys_get_temp_dir(), 'fb_fit_');
+        copy($tempFile, $fitted);
+
+        return $fitted;
+    });
+    app()->instance(MediaOptimizer::class, $optimizer);
+
+    Http::fake([
+        '*/page_123/photos' => Http::response(['error' => ['message' => 'Invalid image', 'code' => 100]], 400),
+        '*' => Http::response(file_get_contents(__DIR__.'/../../../fixtures/1x1.png'), 200, ['Content-Type' => 'image/png']),
     ]);
 
     expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(FacebookPublishException::class, 'Facebook Stories require a video file.');
+        ->toThrow(FacebookPublishException::class, 'Facebook could not upload the story photo.');
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), 'photo_stories'));
+});
+
+test('facebook publisher rejects a reel without a video', function (array $media) {
+    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
+    $this->post->update(['media' => $media]);
+
+    Http::fake();
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook Reels require a video file.');
+
+    Http::assertNothingSent();
+})->with([
+    'no media' => [[]],
+    'image' => [[[
+        'id' => 'test-media-image',
+        'path' => 'media/2026-01/image.jpg',
+        'url' => 'https://example.com/media/2026-01/image.jpg',
+        'mime_type' => 'image/jpeg',
+        'original_filename' => 'image.jpg',
+    ]]],
+]);
+
+test('facebook publisher rejects a story without media', function () {
+    $this->postPlatform->update(['content_type' => ContentType::FacebookStory]);
+    $this->post->update(['media' => []]);
+
+    Http::fake();
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook Stories require an image or a video file.');
+
+    Http::assertNothingSent();
+});
+
+test('facebook publisher can publish reel', function () {
+    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    Http::fake(facebookVideoUploadFakes('video_reels'));
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('reel_456');
+    expect($result['url'])->toBe('https://www.facebook.com/reel/reel_456');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/video_reels')
+        && $request['upload_phase'] === 'finish'
+        && $request['video_id'] === 'video_123'
+        && $request['video_state'] === 'PUBLISHED'
+        && $request['description'] === 'Check out this Facebook post!');
 });
 
 test('facebook publisher can publish video story', function () {
     $this->postPlatform->update(['content_type' => ContentType::FacebookStory]);
+    $this->post->update(['media' => facebookVideoMedia()]);
 
-    $this->post->update([
+    Http::fake(facebookVideoUploadFakes('video_stories'));
 
-        'media' => [
-            [
-                'id' => 'test-media-video-story',
-                'path' => 'media/2026-01/story.mp4',
-                'url' => 'https://example.com/media/2026-01/story.mp4',
-                'mime_type' => 'video/mp4',
-                'original_filename' => 'story.mp4',
-            ],
-        ],
+    $result = $this->publisher->publish($this->postPlatform);
 
-    ]);
+    expect($result['id'])->toBe('story_456');
+    expect($result['url'])->toBe('https://www.facebook.com/stories/page_123/story_456');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/video_stories')
+        && $request['upload_phase'] === 'finish'
+        && $request['video_id'] === 'video_123'
+        && ! array_key_exists('video_state', $request->data()));
+});
+
+test('facebook publisher hands meta the hosted url and never downloads the video', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    Http::fake(facebookVideoUploadFakes($edge));
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertSent(function ($request) {
+        if (! str_contains($request->url(), config('trypost.platforms.facebook.rupload_host'))) {
+            return false;
+        }
+
+        return $request->method() === 'POST'
+            && ($request->header('file_url')[0] ?? null) === 'https://example.com/media/2026-01/video.mp4'
+            && str_starts_with($request->header('Authorization')[0] ?? '', 'OAuth ')
+            && $request->body() === '';
+    });
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), 'example.com/media'));
+
+    Http::assertNotSent(fn ($request) => $request->method() === 'POST'
+        && str_contains($request->url(), config('trypost.platforms.facebook.graph_api').'/video_123'));
+
+    Sleep::assertNeverSlept();
+
+    expect(glob(sys_get_temp_dir().'/fb_reel_*') ?: [])->toBeEmpty();
+})->with('facebook resumable video formats');
+
+test('facebook publisher waits for meta to fetch the video before finishing', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
 
     Http::fake([
-        '*/page_123/video_stories' => Http::sequence()
-            ->push(['video_id' => 'story_video_123'], 200)
-            ->push(['post_id' => 'video_story_post_123'], 200),
-        '*/story_video_123' => Http::response(['success' => true], 200),
-        '*' => Http::response('', 200),
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::sequence()
+            ->push(['status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'not_started']]], 200)
+            ->push(['status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'in_progress', 'bytes_transfered' => 1024]]], 200)
+            ->push(['status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'complete']]], 200),
+    ]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Sleep::assertSleptTimes(2);
+    Sleep::assertSequence([
+        Sleep::for(5)->seconds(),
+        Sleep::for(5)->seconds(),
+    ]);
+})->with('facebook resumable video formats');
+
+test('facebook publisher retries a rupload failure meta documents as retryable', function (int $status, array $body) {
+    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    Http::fake([
+        ...facebookVideoUploadFakes('video_reels'),
+        "{$rupload}/*" => Http::response($body, $status),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(PlatformUnavailableException::class);
+
+    Http::assertNotSent(fn ($request) => ($request['upload_phase'] ?? null) === 'finish');
+})->with([
+    'retriable flag' => [400, ['debug_info' => ['retriable' => true, 'type' => 'OtherError', 'message' => 'Temporary failure']]],
+    'server error' => [503, ['debug_info' => ['retriable' => false, 'type' => 'ServiceUnavailable', 'message' => 'Service unavailable']]],
+]);
+
+test('facebook publisher fails a rupload error meta flags not retriable by its documented type', function (string $type, string $message, ErrorCategory $category) {
+    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    Http::fake([
+        ...facebookVideoUploadFakes('video_reels'),
+        "{$rupload}/*" => Http::response(['debug_info' => [
+            'retriable' => false,
+            'type' => $type,
+            'message' => 'The video file could not be read from file_url.',
+        ]], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(fn (FacebookPublishException $exception) => expect($exception->userMessage)
+            ->toBe(__($message, ['platform' => Platform::Facebook->label()]))
+            ->and($exception->category)->toBe($category)
+            ->and($exception->platformErrorCode)->toBe($type));
+
+    Http::assertNotSent(fn ($request) => ($request['upload_phase'] ?? null) === 'finish');
+})->with([
+    'processing failed' => ['ProcessingFailedError', 'posts.errors.facebook.processing_failed', ErrorCategory::MediaFormat],
+    'partial request' => ['PartialRequestError', 'posts.errors.facebook.upload_incomplete', ErrorCategory::ServerError],
+    'invalid upload offset' => ['OffsetInvalidError', 'posts.errors.facebook.upload_incomplete', ErrorCategory::ServerError],
+    'undocumented type' => ['InvalidFileError', 'posts.errors.unrecognized_error', ErrorCategory::Unknown],
+]);
+
+test('facebook publisher fails when start does not return upload_url', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    Http::fake([
+        "*/page_123/{$edge}" => Http::response(['video_id' => 'video_123'], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook did not start the video upload. Please try again.');
+
+    Http::assertSentCount(1);
+})->with('facebook resumable video formats');
+
+test('facebook publisher rejects an upload_url outside the rupload host', function (ContentType $contentType, string $edge, string $uploadUrl) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    Http::fake([
+        "*/page_123/{$edge}" => Http::response([
+            'video_id' => 'video_123',
+            'upload_url' => $uploadUrl,
+        ], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook returned an invalid upload URL.');
+
+    Http::assertSentCount(1);
+})->with('facebook resumable video formats')->with([
+    'another host' => 'https://evil.example/steal-token',
+    'plain http' => 'http://rupload.facebook.com/video-upload/v25.0/video_123',
+    'userinfo trick' => 'https://rupload.facebook.com@evil.example/video-upload/v25.0/video_123',
+    'not a url' => 'video_123',
+]);
+
+test('facebook publisher trusts the rupload host from config', function () {
+    config()->set('trypost.platforms.facebook.rupload_host', 'rupload.example.test');
+
+    $this->postPlatform->update(['content_type' => ContentType::FacebookStory]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    Http::fake([
+        ...facebookVideoUploadFakes('video_stories'),
+        'https://rupload.example.test/*' => Http::response(['success' => true], 200),
     ]);
 
     $result = $this->publisher->publish($this->postPlatform);
 
-    expect($result)->toHaveKey('id');
-    expect($result['id'])->toBe('video_story_post_123');
+    expect($result['id'])->toBe('story_456');
+
+    Http::assertSent(fn ($request) => str_starts_with($request->url(), 'https://rupload.example.test/'));
+});
+
+test('facebook publisher maps a rupload rejection and does not finish', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$rupload}/*" => Http::response(['error' => ['message' => 'Problem with file', 'code' => 6000]], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Problem with file. Try with another file.');
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher does not finish when rupload does not confirm success', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$rupload}/*" => Http::response(['success' => false], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook did not accept the video. Please try again.');
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher reschedules when rupload cannot be reached', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $rupload = 'https://'.config('trypost.platforms.facebook.rupload_host');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$rupload}/*" => fn () => throw new ConnectionException('cURL error 28: Connection timed out after 10003 milliseconds'),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(function (PlatformUnavailableException $exception): void {
+            expect($exception->retryDelaySeconds)->toBe(60)
+                ->and($exception->getMessage())->toContain('video upload unreachable');
+        });
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher reschedules when the status check cannot be reached and keeps the token out of the message', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => fn ($request) => throw new ConnectionException("cURL error 28: Operation timed out for {$request->url()}"),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(function (PlatformUnavailableException $exception): void {
+            expect($exception->getMessage())
+                ->toContain('video status unreachable')
+                ->toContain('access_token=[REDACTED]')
+                ->not->toContain($this->socialAccount->access_token);
+        });
+})->with('facebook resumable video formats');
+
+test('facebook publisher keeps polling the video status through a transient graph error', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::sequence()
+            ->push(['error' => ['message' => 'Service temporarily unavailable', 'code' => 2]], 500)
+            ->push(['status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'complete']]], 200),
+    ]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Sleep::assertSleptTimes(1);
+})->with('facebook resumable video formats');
+
+test('facebook publisher stops polling the video status on a confirmed graph rejection', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::response([
+            'error' => ['message' => 'Unsupported get request.', 'type' => 'GraphMethodException', 'code' => 100],
+        ], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Unsupported get request.');
+
+    Sleep::assertNeverSlept();
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher surfaces the video processing error instead of finishing', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::response([
+            'status' => [
+                'video_status' => 'processing',
+                'uploading_phase' => ['status' => 'complete'],
+                'processing_phase' => [
+                    'status' => 'not_started',
+                    'error' => ['message' => 'Resolution too low. Video must have a minimum resolution of 540p.'],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Resolution too low. Video must have a minimum resolution of 540p.');
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher fails when the upload session expires', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::response(['status' => ['video_status' => 'expired']], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook could not process the video. Please try another file.');
+})->with('facebook resumable video formats');
+
+test('facebook publisher gives up on a video fetch that never completes', function (ContentType $contentType, string $edge) {
+    $this->postPlatform->update(['content_type' => $contentType]);
+    $this->post->update(['media' => facebookVideoMedia()]);
+
+    $graph = config('trypost.platforms.facebook.graph_api');
+
+    Http::fake([
+        ...facebookVideoUploadFakes($edge),
+        "{$graph}/video_123?fields=status*" => Http::response([
+            'status' => ['video_status' => 'processing', 'uploading_phase' => ['status' => 'in_progress']],
+        ], 200),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook took too long to fetch the video. Please try again.');
+
+    Sleep::assertSleptTimes(59);
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), "/page_123/{$edge}")
+        && $request['upload_phase'] === 'finish');
+})->with('facebook resumable video formats');
+
+test('facebook publisher reschedules a graph post when facebook cannot be reached', function () {
+    Http::fake([
+        '*/page_123/feed' => fn () => throw new ConnectionException('cURL error 28: Connection timed out'),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(PlatformUnavailableException::class);
 });
 
 test('facebook publisher throws exception on api error', function () {
@@ -439,6 +810,48 @@ test('facebook publisher throws exception when multi image upload fails', functi
         ->toThrow(Exception::class, 'Failed to upload any images to Facebook');
 });
 
+test('facebook publisher publishes the multi image post with the photos facebook accepted', function () {
+    $mediaItems = [];
+    for ($i = 1; $i <= 3; $i++) {
+        $mediaItems[] = [
+            'id' => "test-media-{$i}",
+            'path' => "media/2026-01/image{$i}.jpg",
+            'url' => "https://example.com/media/2026-01/image{$i}.jpg",
+            'mime_type' => 'image/jpeg',
+            'original_filename' => "image{$i}.jpg",
+        ];
+    }
+    $this->post->update(['media' => $mediaItems]);
+
+    Http::fake([
+        '*/page_123/photos' => Http::sequence()
+            ->push(['id' => 'photo_1'], 200)
+            ->push(['error' => ['message' => 'Upload failed', 'code' => 100]], 400)
+            ->push(['id' => 'photo_3'], 200),
+        '*/page_123/feed' => Http::response(['id' => 'page_123_partial_789'], 200),
+    ]);
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('page_123_partial_789');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && ($request->data()['attached_media[0]'] ?? null) === json_encode(['media_fbid' => 'photo_1'])
+        && ($request->data()['attached_media[1]'] ?? null) === json_encode(['media_fbid' => 'photo_3'])
+        && ! array_key_exists('attached_media[2]', $request->data()));
+});
+
+test('facebook publisher rejects a text post that is only whitespace', function () {
+    $this->post->update(['content' => "   \n\t "]);
+
+    Http::fake();
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Facebook text posts require content');
+
+    Http::assertNothingSent();
+});
+
 test('facebook publisher throws exception for unsupported media type', function () {
     $this->post->update([
         'media' => [
@@ -461,43 +874,6 @@ test('facebook publisher throws exception for text post with null content', func
 
     expect(fn () => $this->publisher->publish($this->postPlatform))
         ->toThrow(Exception::class, 'Facebook text posts require content');
-});
-
-test('facebook publisher cleans up temp files after reel upload', function () {
-    $this->postPlatform->update(['content_type' => ContentType::FacebookReel]);
-
-    $this->post->update([
-
-        'media' => [
-            [
-                'id' => 'test-media-reel',
-                'path' => 'media/2026-01/reel.mp4',
-                'url' => 'https://example.com/media/2026-01/reel.mp4',
-                'mime_type' => 'video/mp4',
-                'original_filename' => 'reel.mp4',
-            ],
-        ],
-
-    ]);
-
-    Http::fake([
-        '*/page_123/video_reels' => Http::sequence()
-            ->push([
-                'video_id' => 'reel_video_cleanup_123',
-                'upload_url' => 'https://rupload.facebook.com/video-upload/v25.0/reel_video_cleanup_123',
-            ], 200)
-            ->push(['id' => 'reel_cleanup_456', 'success' => true], 200),
-        '*example.com/media/*' => Http::response('fake-video', 200),
-        '*rupload.facebook.com/*' => Http::response(['success' => true], 200),
-    ]);
-
-    $this->publisher->publish($this->postPlatform);
-
-    // Assert no leftover fb_reel_ temp files exist
-    $tempDir = sys_get_temp_dir();
-    $leftoverFiles = glob("{$tempDir}/fb_reel_*") ?: [];
-
-    expect($leftoverFiles)->toBeEmpty();
 });
 
 test('facebook publisher can publish single image with null content', function () {
@@ -623,16 +999,7 @@ test('reel post without description omits description from payload (finish phase
         ],
     ]);
 
-    Http::fake([
-        '*/page_123/video_reels' => Http::sequence()
-            ->push([
-                'video_id' => 'reel_video_123',
-                'upload_url' => 'https://rupload.facebook.com/video-upload/v25.0/reel_video_123',
-            ], 200)
-            ->push(['id' => 'reel_123', 'success' => true], 200),
-        '*example.com/media/*' => Http::response('fake-video-binary-content', 200),
-        '*rupload.facebook.com/*' => Http::response(['success' => true], 200),
-    ]);
+    Http::fake(facebookVideoUploadFakes('video_reels'));
 
     $this->publisher->publish($this->postPlatform);
 
@@ -648,10 +1015,10 @@ test('reel post without description omits description from payload (finish phase
     });
 });
 
-test('facebook single image post applies the selected aspect ratio crop and uploads the crop', function (string $ratio, float $expected) {
+test('facebook single image post publishes the original image and ignores a legacy aspect ratio', function (?string $legacyRatio) {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => $ratio]]);
+    $this->postPlatform->update(['meta' => $legacyRatio === null ? [] : ['aspect_ratio' => $legacyRatio]]);
     $this->post->update([
         'media' => [
             ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
@@ -659,35 +1026,30 @@ test('facebook single image post applies the selected aspect ratio crop and uplo
     ]);
 
     Http::fake([
-        'https://example.com/media/a.jpg' => Http::response(facebookJpegBytes(1600, 900), 200),
         '*/page_123/photos' => Http::response(['id' => 'photo_1', 'post_id' => 'post_1'], 200),
     ]);
 
-    $this->publisher->publish($this->postPlatform);
+    $result = $this->publisher->publish($this->postPlatform);
 
-    $crops = collect(Storage::allFiles())->filter(fn (string $path) => str_starts_with($path, 'social-crops/'));
-    expect($crops)->toHaveCount(1);
+    expect($result['id'])->toBe('post_1')
+        ->and(Storage::allFiles())->toBeEmpty();
 
-    $manager = new ImageManager(Driver::class);
-    $tempFile = tempnam(sys_get_temp_dir(), 'verify_');
-    file_put_contents($tempFile, Storage::get($crops->first()));
-    $image = $manager->decodePath($tempFile);
-    expect(round($image->width() / $image->height(), 2))->toBe(round($expected, 2));
-    @unlink($tempFile);
-
+    Http::assertSentCount(1);
     Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
-        && str_contains($request['url'], 'social-crops/')
-        && ! str_contains($request['url'], 'example.com'));
+        && $request['url'] === 'https://example.com/media/a.jpg');
+    Http::assertNotSent(fn ($request) => $request->url() === 'https://example.com/media/a.jpg');
 })->with([
-    '1:1' => ['1:1', 1.0],
-    '4:5' => ['4:5', 4 / 5],
-    '16:9' => ['16:9', 16 / 9],
+    'no ratio' => [null],
+    'legacy 1:1' => ['1:1'],
+    'legacy 4:5' => ['4:5'],
+    'legacy 16:9' => ['16:9'],
+    'legacy original' => ['original'],
 ]);
 
-test('facebook multi image post applies the chosen aspect ratio crop to every image', function (string $aspectRatio, float $expected) {
+test('facebook multi image post uploads every original image and ignores a legacy aspect ratio', function () {
     Storage::fake();
 
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => $aspectRatio]]);
+    $this->postPlatform->update(['meta' => ['aspect_ratio' => '4:5']]);
     $this->post->update([
         'media' => [
             ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
@@ -696,8 +1058,6 @@ test('facebook multi image post applies the chosen aspect ratio crop to every im
     ]);
 
     Http::fake([
-        'https://example.com/media/a.jpg' => Http::response(facebookJpegBytes(1600, 900), 200),
-        'https://example.com/media/b.jpg' => Http::response(facebookJpegBytes(900, 1600), 200),
         '*/page_123/photos' => Http::sequence()
             ->push(['id' => 'up_1'], 200)
             ->push(['id' => 'up_2'], 200),
@@ -706,124 +1066,24 @@ test('facebook multi image post applies the chosen aspect ratio crop to every im
 
     $this->publisher->publish($this->postPlatform);
 
-    $crops = collect(Storage::allFiles())->filter(fn (string $path) => str_starts_with($path, 'social-crops/'));
-    expect($crops)->toHaveCount(2);
+    expect(Storage::allFiles())->toBeEmpty();
 
-    $manager = new ImageManager(Driver::class);
-    foreach ($crops as $cropPath) {
-        $tempFile = tempnam(sys_get_temp_dir(), 'verify_');
-        file_put_contents($tempFile, Storage::get($cropPath));
-        $image = $manager->decodePath($tempFile);
-        expect(abs($image->width() / $image->height() - $expected))->toBeLessThan(0.01);
-        @unlink($tempFile);
-    }
+    $photoUrls = collect(Http::recorded())
+        ->map(fn (array $pair) => $pair[0])
+        ->filter(fn ($request) => str_contains($request->url(), '/page_123/photos'))
+        ->map(fn ($request) => [$request['url'], $request['published']])
+        ->values()
+        ->all();
 
-    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
-        && str_contains($request['url'] ?? '', 'social-crops/'));
-})->with([
-    '1:1' => ['1:1', 1.0],
-    '4:5' => ['4:5', 4 / 5],
-]);
-
-test('facebook multi image post aborts entirely when one image cannot be downloaded for cropping', function () {
-    Storage::fake();
-
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => '4:5']]);
-    $this->post->update([
-        'media' => [
-            ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
-            ['id' => 'm2', 'path' => 'media/b.jpg', 'url' => 'https://example.com/media/b.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'b.jpg'],
-        ],
+    expect($photoUrls)->toBe([
+        ['https://example.com/media/a.jpg', 'false'],
+        ['https://example.com/media/b.jpg', 'false'],
     ]);
 
-    Http::fake([
-        'https://example.com/media/a.jpg' => Http::response('', 404),
-        'https://example.com/media/b.jpg' => Http::response(facebookJpegBytes(900, 1600), 200),
-        '*/page_123/photos' => Http::response(['id' => 'up'], 200),
-        '*/page_123/feed' => Http::response(['id' => 'post_1'], 200),
-    ]);
-
-    expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(FacebookPublishException::class, 'Failed to download image for cropping');
-});
-
-test('facebook image post throws when the source image cannot be downloaded for cropping', function () {
-    Storage::fake();
-
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => '4:5']]);
-    $this->post->update([
-        'media' => [
-            ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
-        ],
-    ]);
-
-    Http::fake([
-        'https://example.com/media/a.jpg' => Http::response('', 404),
-    ]);
-
-    expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(FacebookPublishException::class, 'Failed to download image for cropping');
-});
-
-test('facebook image post throws a clean exception when the crop source is not decodable', function () {
-    Storage::fake();
-
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => '4:5']]);
-    $this->post->update([
-        'media' => [
-            ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
-        ],
-    ]);
-
-    Http::fake([
-        'https://example.com/media/a.jpg' => Http::response('<html>error</html>', 200, ['Content-Type' => 'text/html']),
-    ]);
-
-    expect(fn () => $this->publisher->publish($this->postPlatform))
-        ->toThrow(FacebookPublishException::class, 'Failed to process image for cropping');
-});
-
-test('facebook single image post without aspect ratio uploads the original image (no crop)', function () {
-    Storage::fake();
-
-    $this->post->update([
-        'media' => [
-            ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
-        ],
-    ]);
-
-    Http::fake([
-        '*/page_123/photos' => Http::response(['id' => 'photo_1', 'post_id' => 'post_1'], 200),
-    ]);
-
-    $this->publisher->publish($this->postPlatform);
-
-    expect(collect(Storage::allFiles())->filter(fn (string $path) => str_starts_with($path, 'social-crops/')))->toBeEmpty();
-
-    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
-        && $request['url'] === 'https://example.com/media/a.jpg');
-});
-
-test('facebook single image post with original aspect ratio uploads the original image (no crop)', function () {
-    Storage::fake();
-
-    $this->postPlatform->update(['meta' => ['aspect_ratio' => 'original']]);
-    $this->post->update([
-        'media' => [
-            ['id' => 'm1', 'path' => 'media/a.jpg', 'url' => 'https://example.com/media/a.jpg', 'mime_type' => 'image/jpeg', 'original_filename' => 'a.jpg'],
-        ],
-    ]);
-
-    Http::fake([
-        '*/page_123/photos' => Http::response(['id' => 'photo_1', 'post_id' => 'post_1'], 200),
-    ]);
-
-    $this->publisher->publish($this->postPlatform);
-
-    expect(collect(Storage::allFiles())->filter(fn (string $path) => str_starts_with($path, 'social-crops/')))->toBeEmpty();
-
-    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
-        && $request['url'] === 'https://example.com/media/a.jpg');
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && $request['attached_media[0]'] === json_encode(['media_fbid' => 'up_1'])
+        && $request['attached_media[1]'] === json_encode(['media_fbid' => 'up_2']));
+    Http::assertNotSent(fn ($request) => str_starts_with($request->url(), 'https://example.com/'));
 });
 
 test('facebook publisher sends capped alt text on single image post', function () {
@@ -940,5 +1200,240 @@ test('facebook publisher keeps links intact', function () {
     $this->publisher->publish($this->postPlatform);
 
     Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
-        && $request['message'] === 'New post: https://acme.com/blog');
+        && $request['message'] === 'New post: https://acme.com/blog'
+        && $request['link'] === 'https://acme.com/blog');
+});
+
+test('facebook publisher sends no link when the user dropped the link preview', function () {
+    $this->post->update(['content' => 'New post: https://acme.com/blog']);
+    $this->postPlatform->update(['meta' => ['link_preview' => false]]);
+
+    Http::fake(['*/page_123/feed' => Http::response(['id' => 'page_123_post_456'], 200)]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && $request['message'] === 'New post: https://acme.com/blog'
+        && ! array_key_exists('link', $request->data()));
+});
+
+test('facebook publisher retries a text post without the link when the scrape fails', function () {
+    $this->post->update(['content' => 'Read https://example.com/post today']);
+
+    Http::fake([
+        '*/page_123/feed' => Http::sequence()
+            ->push(['error' => ['message' => 'There was a problem scraping the URL.', 'code' => 1609005]], 400)
+            ->push(['id' => 'page_123_post_456'], 200),
+    ]);
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('page_123_post_456');
+
+    $feed = collect(Http::recorded())
+        ->map(fn (array $pair) => $pair[0])
+        ->filter(fn ($request) => str_contains($request->url(), '/page_123/feed'))
+        ->values();
+
+    expect($feed)->toHaveCount(2)
+        ->and($feed[0]['link'])->toBe('https://example.com/post')
+        ->and($feed[1]->data())->not->toHaveKey('link')
+        ->and($feed[1]['message'])->toBe('Read https://example.com/post today');
+});
+
+test('facebook publisher does not log an error when the rejected link is published without it', function () {
+    $this->post->update(['content' => 'Read https://example.com/post today']);
+
+    Log::spy();
+
+    Http::fake([
+        '*/page_123/feed' => Http::sequence()
+            ->push(['error' => ['message' => 'There was a problem scraping the URL.', 'code' => 1609005]], 400)
+            ->push(['id' => 'page_123_post_456'], 200),
+    ]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Log::shouldHaveReceived('warning')->once();
+    Log::shouldNotHaveReceived('error');
+});
+
+test('facebook publisher logs an error when a text post fails for a reason other than the link', function () {
+    $this->post->update(['content' => 'Read https://example.com/post']);
+
+    Log::spy();
+
+    Http::fake([
+        '*/page_123/feed' => Http::response([
+            'error' => ['message' => 'Duplicate post', 'code' => 506],
+        ], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class);
+
+    Log::shouldHaveReceived('error')->once();
+    Log::shouldNotHaveReceived('warning');
+});
+
+test('facebook publisher does not drop the link on an unrelated feed error', function () {
+    $this->post->update(['content' => 'Read https://example.com/post']);
+
+    Http::fake([
+        '*/page_123/feed' => Http::response([
+            'error' => ['message' => 'Duplicate post', 'code' => 506],
+        ], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class);
+
+    Http::assertSentCount(1);
+});
+
+test('facebook publisher does not send a facebook-owned url as the link', function (string $url) {
+    $this->post->update(['content' => "See {$url}"]);
+
+    Http::fake(['*/page_123/feed' => Http::response(['id' => 'page_123_post_456'], 200)]);
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('page_123_post_456');
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && $request['message'] === "See {$url}"
+        && ! array_key_exists('link', $request->data()));
+
+    Http::assertSentCount(1);
+})->with([
+    'www' => 'https://www.facebook.com/somepage',
+    'mobile' => 'https://m.facebook.com/somepage',
+    'apex' => 'https://facebook.com/events/1',
+    'fb.com' => 'https://fb.com/somepage',
+    'fb.me' => 'https://fb.me/abc',
+    'subdomain' => 'https://l.facebook.com/l.php?u=https://example.com',
+]);
+
+test('facebook publisher uses the first url that facebook can preview', function () {
+    $this->post->update(['content' => 'See https://www.facebook.com/page and https://example.com/post.']);
+
+    Http::fake(['*/page_123/feed' => Http::response(['id' => 'page_123_post_456'], 200)]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && $request['message'] === 'See https://www.facebook.com/page and https://example.com/post.'
+        && $request['link'] === 'https://example.com/post');
+});
+
+test('facebook publisher still attaches a link on a host that only looks like facebook', function () {
+    $this->post->update(['content' => 'See https://notfacebook.com/post']);
+
+    Http::fake(['*/page_123/feed' => Http::response(['id' => 'page_123_post_456'], 200)]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/feed')
+        && $request['link'] === 'https://notfacebook.com/post');
+});
+
+test('facebook publisher retries without the link when facebook rejects the url', function (array $error) {
+    $this->post->update(['content' => 'Read https://example.com/post today']);
+
+    Http::fake([
+        '*/page_123/feed' => Http::sequence()
+            ->push(['error' => $error], 400)
+            ->push(['id' => 'page_123_post_456'], 200),
+    ]);
+
+    $result = $this->publisher->publish($this->postPlatform);
+
+    expect($result['id'])->toBe('page_123_post_456');
+
+    $feed = collect(Http::recorded())
+        ->map(fn (array $pair) => $pair[0])
+        ->filter(fn ($request) => str_contains($request->url(), '/page_123/feed'))
+        ->values();
+
+    expect($feed)->toHaveCount(2)
+        ->and($feed[0]['link'])->toBe('https://example.com/post')
+        ->and($feed[1]->data())->not->toHaveKey('link');
+})->with([
+    'invalid url' => [['message' => 'The url you supplied is invalid', 'code' => 1500]],
+    'facebook.com link' => [['message' => 'Permissions error', 'code' => 200, 'error_subcode' => 1609008]],
+]);
+
+test('facebook publisher does not drop the link on a permissions error without the facebook-url subcode', function () {
+    $this->post->update(['content' => 'Read https://example.com/post']);
+
+    Http::fake([
+        '*/page_123/feed' => Http::response([
+            'error' => ['message' => 'Permissions error', 'code' => 200],
+        ], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class);
+
+    Http::assertSentCount(1);
+});
+
+test('facebook publisher fails the post when the retry without the link is rejected too', function () {
+    $this->post->update(['content' => 'Read https://example.com/post']);
+
+    Log::spy();
+
+    Http::fake([
+        '*/page_123/feed' => Http::sequence()
+            ->push(['error' => ['message' => 'There was a problem scraping the URL.', 'code' => 1609005]], 400)
+            ->push(['error' => ['message' => 'Duplicate post', 'code' => 506]], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(FacebookPublishException::class, 'Duplicate post detected. Please modify content.');
+
+    Http::assertSentCount(2);
+    Log::shouldHaveReceived('warning')->once();
+    Log::shouldHaveReceived('error')->once();
+});
+
+test('facebook publisher does not retry a text post with a link when the token is dead', function () {
+    $this->post->update(['content' => 'Read https://example.com/post']);
+
+    Http::fake([
+        '*/page_123/feed' => Http::response([
+            'error' => ['message' => 'Invalid OAuth access token.', 'code' => 190],
+        ], 400),
+    ]);
+
+    expect(fn () => $this->publisher->publish($this->postPlatform))
+        ->toThrow(TokenExpiredException::class);
+
+    Http::assertSentCount(1);
+});
+
+test('facebook publisher does not attach a link card when the post has media', function () {
+    $this->post->update([
+        'content' => 'Read https://example.com/post',
+        'media' => [[
+            'id' => 'test-media-id',
+            'path' => 'media/2026-01/image.jpg',
+            'url' => 'https://example.com/media/2026-01/image.jpg',
+            'mime_type' => 'image/jpeg',
+            'original_filename' => 'image.jpg',
+        ]],
+    ]);
+
+    Http::fake([
+        '*/page_123/photos' => Http::response([
+            'id' => 'photo_123',
+            'post_id' => 'page_123_photo_post_456',
+        ], 200),
+    ]);
+
+    $this->publisher->publish($this->postPlatform);
+
+    Http::assertNotSent(fn ($request) => str_contains($request->url(), '/page_123/feed'));
+    Http::assertSent(fn ($request) => str_contains($request->url(), '/page_123/photos')
+        && ! array_key_exists('link', $request->data()));
 });

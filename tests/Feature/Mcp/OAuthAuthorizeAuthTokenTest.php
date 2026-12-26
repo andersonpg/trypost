@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Enums\UserWorkspace\Role;
 use App\Models\Account;
 use App\Models\User;
 use App\Models\Workspace;
@@ -22,7 +21,7 @@ beforeEach(function () {
         'user_id' => $this->user->id,
         'name' => 'Owner Workspace',
     ]);
-    $this->workspace->members()->attach($this->user->id, ['role' => Role::Admin->value]);
+    $this->workspace->members()->attach($this->user->id, membershipPivot('admin'));
     $this->user->update(['current_workspace_id' => $this->workspace->id]);
 
     subscribeAccount($account);
@@ -33,30 +32,12 @@ beforeEach(function () {
     ]);
 });
 
-/**
- * Happy path: mid-activation owners must get onboardingProgress inline (false), not
- * deferred. Deferred props re-request /oauth/authorize and rotate Passport's authToken
- * while the consent page still holds the old value.
- */
-test('mid-activation owner oauth consent shares onboarding progress inline instead of deferring', function () {
+test('account owner can approve oauth consent with the auth token from the consent page', function () {
     $this->actingAs($this->user)
         ->get(route('passport.authorizations.authorize', oauthAuthorizeQuery($this->clientId)))
         ->assertOk()
         ->assertInertia(fn (AssertableInertia $page) => $page
             ->component('mcp/Authorize')
-            // Must be present as false — missing() would mean Inertia::defer() came back.
-            ->where('onboardingProgress', false)
-            ->has('authToken')
-        );
-});
-
-test('mid-activation owner can approve oauth consent with the auth token from the consent page', function () {
-    $this->actingAs($this->user)
-        ->get(route('passport.authorizations.authorize', oauthAuthorizeQuery($this->clientId)))
-        ->assertOk()
-        ->assertInertia(fn (AssertableInertia $page) => $page
-            ->component('mcp/Authorize')
-            ->where('onboardingProgress', false)
             ->has('authToken')
         );
 
@@ -78,7 +59,7 @@ test('mid-activation owner can approve oauth consent with the auth token from th
 
 test('workspace member can approve oauth consent with the auth token from the consent page', function () {
     $member = User::factory()->create(['account_id' => $this->user->account_id]);
-    $this->workspace->members()->attach($member->id, ['role' => Role::Member->value]);
+    $this->workspace->members()->attach($member->id, membershipPivot('member'));
     $member->update(['current_workspace_id' => $this->workspace->id]);
 
     $this->actingAs($member)
@@ -86,7 +67,6 @@ test('workspace member can approve oauth consent with the auth token from the co
         ->assertOk()
         ->assertInertia(fn (AssertableInertia $page) => $page
             ->component('mcp/Authorize')
-            ->where('onboardingProgress', false)
             ->has('authToken')
         );
 

@@ -8,16 +8,22 @@ use App\Enums\Media\Type;
 use App\Models\Media;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\HeicConverter;
+use App\Support\Media\ImageDimensions;
+use App\Support\VideoDurationProbe;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Intervention\Image\Drivers\Gd\Driver;
 use Intervention\Image\Encoders\JpegEncoder;
 use Intervention\Image\ImageManager;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 trait HasMedia
 {
@@ -29,7 +35,6 @@ trait HasMedia
     protected static array $mediaCollections = [
         Workspace::class => [
             'logo' => 'single',
-            'assets' => 'multiple',
         ],
         User::class => [
             'avatar' => 'single',
@@ -90,6 +95,7 @@ trait HasMedia
 
         $filename = Str::uuid().'.'.$normalizedExt;
         $path = "medias/{$filename}";
+        $meta = $this->withVideoDuration($meta, $type, $file->getPathname());
 
         Storage::put($path, $normalizedBytes);
 
@@ -98,11 +104,11 @@ trait HasMedia
             'collection' => $collection,
             'type' => $type,
             'path' => $path,
-            'original_filename' => $this->sanitizeOriginalFilename($file->getClientOriginalName()),
+            'original_filename' => $this->sanitizeOriginalFilename(HeicConverter::convertedFilename($file->getClientOriginalName(), $mimeType)),
             'mime_type' => $normalizedMime,
             'size' => strlen($normalizedBytes),
             'order' => 0,
-            'meta' => array_merge($this->getMediaMetaFromBytes($normalizedBytes, $type, $meta), $meta),
+            'meta' => [...$meta, ...$this->imageDimensions($normalizedBytes, $type)],
         ]);
     }
 
@@ -117,18 +123,19 @@ trait HasMedia
         }
 
         // Prefer an explicit MIME (e.g. from UploadedFile after FormRequest
-        // validation) — mime_content_type() misclassifies empty test fakes and
-        // some freshly written temps as application/x-empty.
-        $mimeType ??= mime_content_type($filePath) ?: null;
+        // validation) — sniffing misclassifies empty test fakes and some
+        // freshly written temps as application/x-empty.
+        $mimeType ??= File::mimeType($filePath) ?: null;
 
         if ($mimeType === null) {
             throw new InvalidArgumentException("Unable to determine MIME type for media file: {$filePath}");
         }
 
         $type = $this->getMediaType($mimeType);
-        $extension = pathinfo($originalFilename, PATHINFO_EXTENSION);
+        $extension = File::extension($originalFilename);
+        $meta = $this->withVideoDuration($meta, $type, $filePath);
 
-        $stored = $type === Type::Image->value
+        $stored = $type === Type::Image
             ? $this->storeImageFromPath($filePath, $mimeType, $type, $extension, $meta)
             : $this->streamFileToStorage($filePath, $mimeType, $extension, $meta);
 
@@ -137,7 +144,7 @@ trait HasMedia
             'collection' => $collection,
             'type' => $type,
             'path' => $stored['path'],
-            'original_filename' => $this->sanitizeOriginalFilename($originalFilename),
+            'original_filename' => $this->sanitizeOriginalFilename(HeicConverter::convertedFilename($originalFilename, $mimeType)),
             'mime_type' => $stored['mime_type'],
             'size' => $stored['size'],
             'order' => 0,
@@ -194,7 +201,7 @@ trait HasMedia
      * @param  array<string, mixed>  $meta
      * @return array{path: string, mime_type: string, size: int, meta: array<string, mixed>}
      */
-    private function storeImageFromPath(string $filePath, string $mimeType, string $type, string $extension, array $meta): array
+    private function storeImageFromPath(string $filePath, string $mimeType, Type $type, string $extension, array $meta): array
     {
         [$bytes, $storedMime, $storedExt] = $this->normalizeImageFormat(
             $filePath,
@@ -211,7 +218,7 @@ trait HasMedia
             'path' => $path,
             'mime_type' => $storedMime,
             'size' => strlen($bytes),
-            'meta' => array_merge($this->getMediaMetaFromBytes($bytes, $type, $meta), $meta),
+            'meta' => [...$meta, ...$this->imageDimensions($bytes, $type)],
         ];
     }
 
@@ -245,10 +252,31 @@ trait HasMedia
         ];
     }
 
-    private function getMediaType(string $mimeType): string
+    /**
+     * HEIC passes through to its own checks, which explain an unavailable
+     * converter or a multi-photo file instead of an unsupported type.
+     */
+    private function getMediaType(string $mimeType): Type
     {
-        return (Type::classify($mimeType)
-            ?? throw new InvalidArgumentException("Unsupported media MIME type: {$mimeType}"))->value;
+        if (HeicConverter::isHeicMime($mimeType) || HeicConverter::isSequenceMime($mimeType)) {
+            return Type::Image;
+        }
+
+        return Type::fromMime($mimeType)
+            ?? throw ValidationException::withMessages(['media' => __('posts.composer.upload_errors.unsupported_type')]);
+    }
+
+    /**
+     * Reads the declared size from the header, so an image that would not fit
+     * in memory once decoded is refused before anything decodes it.
+     */
+    private function assertWithinPixelLimit(string $filePath): void
+    {
+        $size = @getimagesize($filePath);
+
+        if (is_array($size) && (int) config('trypost.media.image_max_pixels') < $size[0] * $size[1]) {
+            throw ValidationException::withMessages(['media' => __('posts.composer.upload_errors.image_too_large')]);
+        }
     }
 
     /**
@@ -261,38 +289,27 @@ trait HasMedia
         return mb_scrub($filename, 'UTF-8');
     }
 
-    private function getMediaMeta(UploadedFile $file, string $type): array
+    /**
+     * @param  array<string, mixed>  $meta
+     * @return array<string, mixed>
+     */
+    private function withVideoDuration(array $meta, Type $type, string $filePath): array
     {
-        $meta = [];
-
-        if ($type === 'image') {
-            $imageInfo = @getimagesize($file->getPathname());
-            if ($imageInfo) {
-                $meta['width'] = $imageInfo[0];
-                $meta['height'] = $imageInfo[1];
-            }
-        }
-
-        return $meta;
+        return $type === Type::Video
+            ? VideoDurationProbe::mergeInto($meta, VideoDurationProbe::fromFile($filePath))
+            : $meta;
     }
 
     /**
-     * Extract width/height from raw image bytes (used after format normalization
-     * when we no longer have the original file path).
+     * Pixel width / height of raw image bytes as displayed (EXIF orientation
+     * applied), read after format normalization, when the original file path is
+     * gone; nothing for other types.
+     *
+     * @return array<string, int>
      */
-    private function getMediaMetaFromBytes(string $bytes, string $type, array $clientMeta = []): array
+    private function imageDimensions(string $bytes, Type $type): array
     {
-        $meta = [];
-
-        if ($type === 'image') {
-            $imageInfo = @getimagesizefromstring($bytes);
-            if ($imageInfo) {
-                $meta['width'] = $imageInfo[0];
-                $meta['height'] = $imageInfo[1];
-            }
-        }
-
-        return $meta;
+        return $type === Type::Image ? (ImageDimensions::fromBytes($bytes) ?? []) : [];
     }
 
     /**
@@ -301,11 +318,21 @@ trait HasMedia
      *
      * @return array{0: string, 1: string, 2: string} [bytes, mime_type, extension]
      */
-    private function normalizeImageFormat(string $filePath, string $mimeType, string $type, string $originalExtension): array
+    private function normalizeImageFormat(string $filePath, string $mimeType, Type $type, string $originalExtension): array
     {
-        if ($type !== 'image') {
+        if ($type !== Type::Image) {
             return [file_get_contents($filePath), $mimeType, $originalExtension];
         }
+
+        if (HeicConverter::isSequenceMime($mimeType)) {
+            throw ValidationException::withMessages(['media' => __('posts.composer.upload_errors.heic_invalid')]);
+        }
+
+        if (HeicConverter::isHeicMime($mimeType)) {
+            return $this->convertHeicToJpeg($filePath);
+        }
+
+        $this->assertWithinPixelLimit($filePath);
 
         // Formats that publish safely everywhere (JPEG is universal, GIF needed for X/Bluesky/Mastodon).
         if (in_array($mimeType, ['image/jpeg', 'image/jpg', 'image/gif'], true)) {
@@ -317,13 +344,31 @@ trait HasMedia
             $encoded = (string) $manager->decodePath($filePath)->encode(new JpegEncoder(quality: 100));
 
             return [$encoded, 'image/jpeg', 'jpg'];
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::warning('HasMedia: image normalization failed, storing original', [
                 'mime' => $mimeType,
                 'error' => $e->getMessage(),
             ]);
 
             return [file_get_contents($filePath), $mimeType, $originalExtension];
+        }
+    }
+
+    /**
+     * @return array{0: string, 1: string, 2: string} [bytes, mime_type, extension]
+     */
+    private function convertHeicToJpeg(string $filePath): array
+    {
+        if (! HeicConverter::available()) {
+            throw ValidationException::withMessages(['media' => __('posts.composer.upload_errors.heic_unavailable')]);
+        }
+
+        try {
+            return [HeicConverter::toJpeg($filePath), 'image/jpeg', 'jpg'];
+        } catch (Throwable $e) {
+            Log::warning('HasMedia: HEIC conversion failed', ['error' => $e->getMessage()]);
+
+            throw ValidationException::withMessages(['media' => __('posts.composer.upload_errors.heic_invalid')]);
         }
     }
 }

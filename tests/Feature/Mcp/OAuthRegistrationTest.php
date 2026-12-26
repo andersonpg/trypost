@@ -2,13 +2,48 @@
 
 declare(strict_types=1);
 
-use App\Enums\UserWorkspace\Role;
 use App\Http\Middleware\App\EnsureCanAuthorizeMcp;
 use App\Models\Account;
 use App\Models\User;
 use App\Models\Workspace;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+
+/**
+ * @return list<string>
+ */
+function mcpNativeAgentSchemes(): array
+{
+    return [
+        'antigravity',
+        'chatgpt',
+        'claude',
+        'claude-cli',
+        'claude-code',
+        'claude-desktop',
+        'claudeai',
+        'codex',
+        'codium',
+        'continue',
+        'cursor',
+        'devin',
+        'goose',
+        'grok',
+        'hermes',
+        'jetbrains',
+        'kiro',
+        'lmstudio',
+        'opencode',
+        'raycast',
+        'trae',
+        'vscode',
+        'vscode-insiders',
+        'warp',
+        'windsurf',
+        'xai',
+        'zed',
+    ];
+}
 
 test('dynamic oauth client registration is rate limited', function () {
     $payload = [
@@ -26,50 +61,104 @@ test('dynamic oauth client registration is rate limited', function () {
     $this->postJson('/oauth/register', $payload)->assertTooManyRequests();
 });
 
-test('dynamic oauth registration rejects custom callback schemes', function (string $redirectUri) {
+test('mcp custom schemes config lists every supported native agent', function () {
+    expect(config('mcp.custom_schemes'))->toEqual(mcpNativeAgentSchemes());
+});
+
+test('dynamic oauth registration accepts every configured custom callback scheme', function (string $scheme) {
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Native MCP Client',
+        'redirect_uris' => ["{$scheme}://oauth/callback"],
+        'grant_types' => ['authorization_code'],
+        'response_types' => ['code'],
+        'token_endpoint_auth_method' => 'none',
+    ])->assertCreated();
+})->with(mcpNativeAgentSchemes());
+
+test('dynamic oauth registration accepts documented native and loopback callbacks', function (string $redirectUri) {
     $this->postJson('/oauth/register', [
         'client_name' => 'Native MCP Client',
         'redirect_uris' => [$redirectUri],
         'grant_types' => ['authorization_code'],
         'response_types' => ['code'],
         'token_endpoint_auth_method' => 'none',
-    ])->assertBadRequest();
+    ])->assertCreated();
 })->with([
-    'cursor' => 'cursor://oauth/callback',
-    'vscode' => 'vscode://oauth/callback',
+    'cursor anysphere' => 'cursor://anysphere.cursor-mcp/oauth/callback',
+    'cursor mcp host' => 'cursor://cursor.mcp/oauth/callback',
+    'raycast oauth' => 'raycast://oauth',
+    'cursor loopback' => 'http://localhost:8787/callback',
+    'opencode loopback' => 'http://127.0.0.1:19876/mcp/oauth/callback',
+    'hermes loopback' => 'http://127.0.0.1:8765/callback',
+    'claude https' => 'https://claude.ai/api/mcp/auth_callback',
+    'chatgpt https' => 'https://chatgpt.com/aip/mcp/oauth/callback',
+    'cursor web' => 'https://www.cursor.com/agents/mcp/oauth/callback',
+    'antigravity https' => 'https://antigravity.google/oauth-callback',
 ]);
 
-test('mcp oauth consent page is available for workspace viewers', function () {
+test('dynamic oauth registration rejects unknown and unsafe callback schemes', function (string $redirectUri) {
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Native MCP Client',
+        'redirect_uris' => [$redirectUri],
+        'grant_types' => ['authorization_code'],
+        'response_types' => ['code'],
+        'token_endpoint_auth_method' => 'none',
+    ])
+        ->assertBadRequest()
+        ->assertJson([
+            'error' => 'invalid_redirect_uri',
+        ]);
+})->with([
+    'javascript' => 'javascript:alert(1)',
+    'data' => 'data:text/html,hi',
+    'file' => 'file:///etc/passwd',
+    'unknown' => 'notanagent://oauth/callback',
+    'cursor missing host' => 'cursor:/callback',
+]);
+
+test('dynamic oauth registration accepts extra custom schemes from config', function () {
+    config()->set('mcp.custom_schemes', [...config('mcp.custom_schemes'), 'myagent']);
+
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Custom Agent',
+        'redirect_uris' => ['myagent://oauth/callback'],
+        'grant_types' => ['authorization_code'],
+        'response_types' => ['code'],
+        'token_endpoint_auth_method' => 'none',
+    ])->assertCreated();
+});
+
+test('mcp oauth consent page is available for members who need approval', function () {
     $account = Account::factory()->create();
     $owner = User::factory()->create(['account_id' => $account->id]);
     $account->update(['owner_id' => $owner->id]);
     $workspace = Workspace::factory()->create([
         'account_id' => $account->id,
         'user_id' => $owner->id,
-        'name' => 'Viewer Workspace',
+        'name' => 'Requester Workspace',
     ]);
-    $workspace->members()->attach($owner->id, ['role' => Role::Admin->value]);
+    $workspace->members()->attach($owner->id, membershipPivot('admin'));
 
-    $viewer = User::factory()->create(['account_id' => $account->id]);
-    $workspace->members()->attach($viewer->id, ['role' => Role::Viewer->value]);
-    $viewer->update(['current_workspace_id' => $workspace->id]);
+    $requester = User::factory()->create(['account_id' => $account->id]);
+    $workspace->members()->attach($requester->id, membershipPivot('approval'));
+    $requester->update(['current_workspace_id' => $workspace->id]);
 
-    $clientId = mcpOauthClient('Viewer Agent');
+    $clientId = mcpOauthClient('Requester Agent');
     DB::table('oauth_clients')->where('id', $clientId)->update([
         'redirect_uris' => json_encode(['https://client.example/callback']),
     ]);
 
-    $this->actingAs($viewer)
+    $this->actingAs($requester)
         ->get(route('passport.authorizations.authorize', oauthAuthorizeQuery($clientId)))
         ->assertOk()
         ->assertInertia(fn ($page) => $page
             ->component('mcp/Authorize')
-            ->where('client.name', 'Viewer Agent')
-            ->where('user.email', $viewer->email)
+            ->where('client.name', 'Requester Agent')
+            ->where('user.email', $requester->email)
             ->where('selectedWorkspaceId', (string) $workspace->id)
             ->has('workspaces', 1)
             ->where('workspaces.0.id', (string) $workspace->id)
-            ->where('workspaces.0.name', 'Viewer Workspace')
+            ->where('workspaces.0.name', 'Requester Workspace')
             ->has('scopes', 1)
             ->where('scopes.0.id', 'mcp:use')
             ->has('authToken')
@@ -104,8 +193,8 @@ test('mcp oauth consent page lists every workspace the user can access', functio
         'user_id' => $user->id,
         'name' => 'Beta',
     ]);
-    $alpha->members()->attach($user->id, ['role' => Role::Admin->value]);
-    $beta->members()->attach($user->id, ['role' => Role::Admin->value]);
+    $alpha->members()->attach($user->id, membershipPivot('admin'));
+    $beta->members()->attach($user->id, membershipPivot('admin'));
     $user->update(['current_workspace_id' => $alpha->id]);
 
     $clientId = mcpOauthClient('Claude');
@@ -134,7 +223,7 @@ test('mcp oauth always shows consent even when scopes were previously granted', 
         'account_id' => $account->id,
         'user_id' => $user->id,
     ]);
-    $workspace->members()->attach($user->id, ['role' => Role::Admin->value]);
+    $workspace->members()->attach($user->id, membershipPivot('admin'));
     $user->update(['current_workspace_id' => $workspace->id]);
 
     $clientId = mcpOauthClient('Reconnect Agent');
@@ -219,6 +308,7 @@ test('post-login redirect to authorize renders inertia instead of raw oauth json
     $login = $this->post(route('login.store'), [
         'email' => $user->email,
         'password' => 'password',
+        'locale' => 'en',
     ]);
 
     $login->assertRedirect();
